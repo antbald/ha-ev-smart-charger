@@ -28,7 +28,7 @@ Most "smart charging" integrations stop at "use solar surplus". This one orchest
 
 - 🌞 **Solar Surplus** — dynamic amperage control (6 → 32 A) with grid-import protection, surplus-drop hysteresis and a per-wallbox ceiling.
 - ⚖️ **Priority Balancer** — daily SOC targets per day-of-week for both EV *and* home battery, automatically arbitrated. EV at 50% on weekdays, 80% on weekends? Done.
-- 🌙 **Night Smart Charge** — overnight session driven by *tomorrow's* PV forecast. Battery mode if forecast is good, grid fallback otherwise, skipped entirely on days you don't need the car. *(v2.4.0+)* on hybrid inverters with a mapped **battery-power sensor**, grid mode honours `home_battery_min_soc` as an effective floor — it won't let the inverter silently drain the home battery to power the EV. Solves [issue #33](https://github.com/antbald/ha-ev-smart-charger/issues/33).
+- 🌙 **Night Smart Charge** — overnight session driven by *tomorrow's* PV forecast. Battery mode if forecast is good, grid otherwise, skipped entirely on days you don't need the car. *(v2.4.0+)* on hybrid inverters with a mapped **battery-power sensor**, on days with **Car Ready OFF** grid mode honours `home_battery_min_soc` as an effective floor — it won't let the inverter silently drain the home battery to power the EV. Solves [issue #33](https://github.com/antbald/ha-ev-smart-charger/issues/33). *(v2.17.0+)* on **Car Ready ON** days the car-ready guarantee applies: the EV is charged to that day's target by `evsc_car_ready_time` whatever the home battery level.
 - ⚡ **Boost Charge** — manual or scheduled high-priority session with automatic SOC stop.
 - 🛡️ **Smart Charger Blocker** — prevents charging outside your allowed window (sunset → night-charge time, or sunset → sunrise).
 - ⚡ **Hybrid Inverter Mode** *(v1.8.0+)* — empirically probes for hidden PV capacity in zero-export hybrid systems (Deye, Sunsynk, Solis, Growatt, Goodwe…). Solves [issue #20](https://github.com/antbald/ha-ev-smart-charger/issues/20). *(v2.1.0+)* optional **battery-power sensor** lets the probe tell real solar headroom apart from the home battery silently covering the load, and a configurable **max battery discharge for EV** smooths Solar-Surplus stop-start cycling. Solves [issue #29](https://github.com/antbald/ha-ev-smart-charger/issues/29).
@@ -56,7 +56,9 @@ Most projects target one charger brand or assume a single-phase home. EV Smart C
 
 > **🆕 New in v2.6.0** — mass bug-fix & improvement release (issues #36–#42). Highlights: an optional **`grid_available` binary sensor** ([issue #36](https://github.com/antbald/ha-ev-smart-charger/issues/36)) stops Night Smart Charge grid mode during a **grid outage** so it doesn't drain the home battery on hybrid Battery First / UPS inverters (fail-safe: an unavailable sensor never triggers a false stop); a **customizable nighttime window** ([issue #42](https://github.com/antbald/ha-ev-smart-charger/issues/42)) via two opt-in offset numbers (start before sunset / end after sunrise); and a big **INFO log-noise reduction** ([issue #40](https://github.com/antbald/ha-ev-smart-charger/issues/40)) — idle ticks no longer flood the HA log. Also: valid day icons (#37), faster Generic-charger ramp-up (#38), a consistent Hybrid full-battery threshold (#39), and a cleaner telemetry log (#41). **All backward compatible** — the two features are opt-in.
 
-> **🔧 New in v2.16.3** — fixes for [#69](https://github.com/antbald/ha-ev-smart-charger/issues/69) and [#70](https://github.com/antbald/ha-ev-smart-charger/issues/70). **Hybrid Inverter Mode** now respects the *Solar Max Amperage* and *Off-Grid Max Amperage* ceilings (a running session above the cap is clamped immediately). **Night Smart Charge grid mode** no longer starts while the grid is absent, and after the grid returns it waits until `grid_available` has been ON for 3 minutes. **Live Activity** text (power, amperage, status) now refreshes on a slow 5-minute floor so the Lock Screen card no longer shows stale values.
+> **🚗 New in v2.17.0** — **car-ready guarantee for Night Smart Charge**. A live incident (night 2026-12-05 → 06) left the EV at ~43 % instead of its 70 % target although *Car Ready* was ON: the grid-mode session started at 01:22:18 and was stopped terminally 50 s later by the v2.4.0 home-battery masking check (battery discharging 5708 W, grid 0 W, home SOC 19 % ≤ 30 % minimum) — the hybrid inverter ("battery first") was feeding the EV from the home battery. With **Car Ready ON** for the target day, `evsc_home_battery_min_soc` is now **ignored**: the session keeps charging (you get one notification when the home battery is drained below its minimum), grid-import protection never stops the charger, the night window stays open until `evsc_car_ready_time` (a plug-in at 08:00 with a 09:30 deadline still charges), the *target day* (flag + EV target) follows the car-ready deadline day instead of the calendar day (evening windows), and a deadline feasibility check escalates battery → grid and warns when the EV may not be ready. **Car Ready OFF behaviour is unchanged.** **STRONGLY RECOMMENDED for everyone using Car Ready.**
+>
+> **🔧 v2.16.3** — fixes for [#69](https://github.com/antbald/ha-ev-smart-charger/issues/69) and [#70](https://github.com/antbald/ha-ev-smart-charger/issues/70). **Hybrid Inverter Mode** now respects the *Solar Max Amperage* and *Off-Grid Max Amperage* ceilings (a running session above the cap is clamped immediately). **Night Smart Charge grid mode** no longer starts while the grid is absent, and after the grid returns it waits until `grid_available` has been ON for 3 minutes. **Live Activity** text (power, amperage, status) now refreshes on a slow 5-minute floor so the Lock Screen card no longer shows stale values.
 >
 > **v2.16.1** — no code changes; re-released after the validation workflows passed.
 >
@@ -289,7 +291,7 @@ When multiple automations could act on the charger simultaneously, the integrati
 | **1** | Force Charge (`evsc_forza_ricarica`) | Switch turned ON — overrides everything else |
 | **2** | Boost Charge | `evsc_boost_charge_enabled` ON or scheduled window active |
 | **3** | Smart Charger Blocker | Charger starts outside allowed time window |
-| **4** | Night Smart Charge | Current time ≥ `evsc_night_charge_time`, before sunrise |
+| **4** | Night Smart Charge | Current time ≥ `evsc_night_charge_time`, before sunrise (Car Ready ON: until `evsc_car_ready_time`) |
 | **5** | Priority Balancer | Evaluated inside Solar Surplus and Night Charge |
 | **6** | Solar Surplus | Profile = `solar_surplus`, daytime hours |
 
@@ -581,7 +583,7 @@ One switch per weekday. Controls whether Night Smart Charge should ensure the ca
 | `evsc_car_ready_saturday` | OFF | Saturday |
 | `evsc_car_ready_sunday` | OFF | Sunday |
 
-When a day's flag is **ON** and the EV target is not yet reached at sunrise, Night Smart Charge continues until target or deadline — whichever comes first. When the flag is **OFF**, charging always stops at sunrise.
+When a day's flag is **ON** and the EV target is not yet reached at sunrise, Night Smart Charge continues until target or deadline — whichever comes first. When the flag is **OFF**, charging always stops at sunrise. Since v2.17.0 the flag (and the EV target) read are those of the **target day** — the day of the car-ready deadline — so a window opening Saturday 23:00 uses Sunday's flag and Sunday's EV target.
 
 ---
 
@@ -872,7 +874,7 @@ When the balancer is **disabled** (the default), Solar Surplus treats the charge
 
 ### Night Smart Charge
 
-Night Smart Charge activates at `evsc_night_charge_time` (default `01:00`) and runs until the EV reaches its daily SOC target or sunrise, whichever comes first.
+Night Smart Charge activates at `evsc_night_charge_time` (default `01:00`) and runs until the EV reaches its daily SOC target or sunrise, whichever comes first. On **Car Ready ON** days the window runs until `evsc_car_ready_time` instead (see [Car-ready guarantee](#car-ready-guarantee-v2170)).
 
 **Mode selection** (evaluated at activation):
 
@@ -897,8 +899,8 @@ flowchart TD
     F3 -->|Yes| F4{Home battery SOC\n> min threshold?}
 
     F4 -->|Yes| BAT([🔋 Battery Mode\nCharge from home battery])
-    F4 -->|No| F5{car_ready\ntoday?}
-    F5 -->|Yes| GRID([⚡ Grid Mode\nCharge from grid])
+    F4 -->|No| F5{car_ready\ntarget day?}
+    F5 -->|Yes| BAT
     F5 -->|No| SKIP
 
     GRID --> MONITOR{Monitor every 15s\nEV target reached\nor sunrise?}
@@ -915,21 +917,34 @@ flowchart TD
     style SKIP fill:#7f8c8d,color:#fff
 ```
 
-**Battery mode pre-check:** Before starting, the home battery SOC is validated. If it is already ≤ `evsc_home_battery_min_soc`, the session checks the day's `evsc_car_ready_<day>` flag:
-- Flag **ON** → falls back to grid mode to ensure car is ready
+**Battery mode pre-check:** Before starting, the home battery SOC is validated. If it is already ≤ `evsc_home_battery_min_soc`, the session checks the target day's `evsc_car_ready_<day>` flag:
+- Flag **ON** → *(v2.17.0)* the minimum is ignored and battery mode starts anyway (previously: fallback to grid mode)
 - Flag **OFF** → skips charging entirely (waits for solar surplus)
 
-**Car Ready extension:** On days where `evsc_car_ready_<day>` is ON, if the EV target is not reached at sunrise, charging continues from the grid until the target is met or `evsc_car_ready_time` is reached.
+**Car Ready extension:** On days where `evsc_car_ready_<day>` is ON, if the EV target is not reached at sunrise, charging continues until the target is met or `evsc_car_ready_time` is reached.
+
+#### Car-ready guarantee (v2.17.0)
+
+When Car Ready is ON for the **target day** (the day of the car-ready deadline), the EV is charged to that day's EV target by `evsc_car_ready_time`, whatever time it was plugged in (before or after midnight, before or after sunrise):
+
+- **Home battery minimum is irrelevant.** `evsc_home_battery_min_soc` no longer stops, skips or reroutes a Car Ready session (battery pre-check, battery monitor and the grid-mode masking check all keep charging; the inverter's own floor ends the drain). You receive **one** notification per session the first time the home battery is at or below its minimum while charging continues. With Car Ready OFF the minimum protects the home battery exactly as before.
+- **Window until the deadline.** The night window ends at the later of sunrise and `evsc_car_ready_time`, so a plug-in at 08:00 with a 09:30 deadline starts a session.
+- **Target day.** The flag and the EV target are read for the day the deadline falls on: window 23:00 Saturday → Sunday's flag and target; window 00:01 → the calendar day.
+- **Grid-import protection never stops the charger.** It can reduce the amperage down to the minimum level, but the charger keeps running at the floor.
+- **Deadline feasibility.** The time needed is estimated from the EV SOC, the configured battery capacity and the charging power (amperage × voltage × 0.9). If battery mode has been reduced to a lower amperage and the deadline can no longer be met, the session switches to grid mode at the full night amperage. Once per session, if even the night amperage cannot reach the target in time, a notification "EV may not reach X % by HH:MM" is sent (charging is never blocked).
+- A failed battery → grid switch is not terminal: the next periodic check re-evaluates the night.
+
+A Car Ready session ends only when the EV target is reached, the deadline passes, the wallbox reports unplugged / charge complete, the measured-power blind spot detects a car not accepting energy, or a user override (Stop Charging, Force Charge, Boost) takes control.
 
 **PV handoff for high-latitude installations (v2.3.0, opt-in — [issue #32](https://github.com/antbald/ha-ev-smart-charger/issues/32)):** On `car_ready` **OFF** days, Night Smart Charge normally stops at **astronomical sunrise** and hands off to Solar Surplus. At high latitudes in summer, astronomical sunrise can precede usable PV production by 3+ hours (e.g. sunrise 01:51, real PV ~05:00), leaving the EV idle in between. Set `evsc_night_pv_handoff_threshold` above `0 W` (recommended ~200 W) to make the session continue past sunrise and stop only once **measured PV production** (`fv_production`) stays at/above the threshold for 5 minutes — a far more accurate "the sun is actually up" signal. Notes:
 
-- **Scope:** only affects `car_ready` OFF days. `car_ready` ON days are unchanged (still driven by EV target / `evsc_car_ready_time`).
+- **Scope:** only affects `car_ready` OFF days. `car_ready` ON days are unchanged by this feature (driven by EV target / `evsc_car_ready_time`, see the car-ready guarantee above).
 - **Safety hard-cap:** on overcast days where PV never reaches the threshold, the session still stops no later than the next `evsc_car_ready_time`, so grid/battery draw stays bounded. Battery mode also remains bounded by `evsc_home_battery_min_soc`; grid mode draws from the grid until the cap.
 - **Prerequisite:** the handoff only helps when the charging profile is `solar_surplus` (so Solar Surplus can take over). With `manual` / `charge_target` / `cheapest`, leave the threshold at `0`.
 - **Tuning:** set the threshold *above* your inverter's idle/standby reading (CT offset), not a blind 200 W, to avoid a false handoff at night.
 - **Default `0 W` = disabled** → legacy astronomical-sunrise behavior, byte-for-byte unchanged.
 
-**Late-arrival detection:** If the car is plugged in after `evsc_night_charge_time` but before sunrise, Night Smart Charge detects the late arrival and starts a session immediately.
+**Late-arrival detection:** If the car is plugged in after `evsc_night_charge_time` but before sunrise (Car Ready ON: before `evsc_car_ready_time`), Night Smart Charge detects the late arrival and starts a session immediately.
 
 **Charger start retry:** If the charger fails to start on the first attempt, Night Smart Charge retries with exponential backoff before giving up and logging an error.
 

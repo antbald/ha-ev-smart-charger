@@ -40,6 +40,14 @@ RUNTIME_TRANSLATIONS: dict[str, dict[str, str]] = {
             "Amperage: {amperage}A\n"
             "Time: {time}"
         ),
+        "mobile.night_charge_home_battery_override.message": (
+            "Car ready by {time}: charging continues although the home battery "
+            "is at {soc}% (below the {min}% minimum)."
+        ),
+        "mobile.night_charge_deadline_at_risk.message": (
+            "EV may not reach {target}% by {time}: the remaining time at the "
+            "current charging power is not enough."
+        ),
         "mobile.night_charge_skipped.message": (
             "Night Smart Charge skipped\n\n"
             "{reason}\n"
@@ -179,6 +187,14 @@ RUNTIME_TRANSLATIONS: dict[str, dict[str, str]] = {
             "{reason}\n"
             "Amperaggio: {amperage}A\n"
             "Ora: {time}"
+        ),
+        "mobile.night_charge_home_battery_override.message": (
+            "Auto pronta entro le {time}: la ricarica continua anche se la batteria "
+            "di casa e' al {soc}% (sotto il minimo del {min}%)."
+        ),
+        "mobile.night_charge_deadline_at_risk.message": (
+            "L'auto potrebbe non raggiungere il {target}% entro le {time}: il tempo "
+            "rimasto alla potenza di ricarica attuale non basta."
         ),
         "mobile.night_charge_skipped.message": (
             "Night Smart Charge saltato\n\n"
@@ -322,6 +338,14 @@ RUNTIME_TRANSLATIONS: dict[str, dict[str, str]] = {
             "{reason}\n"
             "Stroomsterkte: {amperage}A\n"
             "Tijd: {time}"
+        ),
+        "mobile.night_charge_home_battery_override.message": (
+            "Auto klaar om {time}: het laden gaat door, ook al staat de thuisbatterij "
+            "op {soc}% (onder het minimum van {min}%)."
+        ),
+        "mobile.night_charge_deadline_at_risk.message": (
+            "De auto haalt mogelijk niet {target}% om {time}: de resterende tijd bij "
+            "het huidige laadvermogen is niet genoeg."
         ),
         "mobile.night_charge_skipped.message": (
             "Slim nachtelijk laden overgeslagen\n\n"

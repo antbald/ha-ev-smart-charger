@@ -92,6 +92,17 @@ async def night_charge(hass, mock_priority_balancer, mock_charger_controller):
         hass.states.async_set(f"input_boolean.test_evsc_car_ready_{day}", "on")
     
     await night_charge.async_setup()
+
+    # v2.17.0: Night Smart Charge reads the session (target-day) EV target through
+    # _get_session_ev_target / _is_session_ev_target_reached. These tests mock the
+    # balancer's today-based API directly, so bridge the new helpers to those
+    # mocks (the new helpers are covered in test_v2170_car_ready_guarantee.py).
+    night_charge._get_session_ev_target = (
+        lambda: night_charge.priority_balancer.get_ev_target_for_today()
+    )
+    night_charge._is_session_ev_target_reached = (
+        lambda: night_charge.priority_balancer.is_ev_target_reached()
+    )
     return night_charge
 
 # ============================================================================
@@ -176,7 +187,8 @@ async def test_scenario_3a_battery_low_fallback(hass, night_charge):
     - PV Forecast: 30.0 kWh (Good)
     - Home Battery: 10% (Below min 20%)
     - Car Ready Flag: ON
-    - Expectation: Fallback to Grid Charge
+    - Expectation: v2.17.0 - car_ready ON ignores the home battery minimum, so
+      BATTERY mode starts anyway (no grid fallback, no skip)
     """
     # Setup states
     hass.states.async_set("sensor.charger_status", "Charging")
@@ -201,8 +213,8 @@ async def test_scenario_3a_battery_low_fallback(hass, night_charge):
         
     # Verify
     assert night_charge.is_active() is True
-    assert night_charge.get_active_mode() == NIGHT_CHARGE_MODE_GRID
-    night_charge.charger_controller.start_charger.assert_called_with(16, "Night charge - Grid mode")
+    assert night_charge.get_active_mode() == NIGHT_CHARGE_MODE_BATTERY
+    night_charge.charger_controller.start_charger.assert_called_with(16, "Night charge - Battery mode")
 
 # ============================================================================
 # SCENARIO 3b: Battery Low Skip (Car Not Needed)

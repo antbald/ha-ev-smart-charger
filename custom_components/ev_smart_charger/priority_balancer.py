@@ -303,6 +303,22 @@ class PriorityBalancer:
             Target SOC for today
         """
         today = dt_util.now().strftime("%A").lower()
+        return self._get_target_for_day(
+            entities_dict, today, default_weekday, default_weekend
+        )
+
+    def _get_target_for_day(
+        self,
+        entities_dict: dict[str, str],
+        today: str,
+        default_weekday: int,
+        default_weekend: int = None
+    ) -> int:
+        """Target SOC for an explicit lowercase day name (v2.17.0).
+
+        ``today`` is the day whose entity is read; ``_get_target_for_today``
+        passes the calendar day, Night Smart Charge passes its target day.
+        """
         entity_id = entities_dict.get(today)
 
         # Entity not configured - use weekend/weekday default
@@ -337,6 +353,20 @@ class PriorityBalancer:
         """Get EV target SOC for current day."""
         return self._get_target_for_today(
             self._ev_min_soc_entities,
+            DEFAULT_EV_MIN_SOC_WEEKDAY,
+            DEFAULT_EV_MIN_SOC_WEEKEND
+        )
+
+    def get_ev_target_for_day(self, day_name: str) -> int:
+        """Get EV target SOC for an explicit day (lowercase English name).
+
+        v2.17.0: Night Smart Charge reads the target of the day the car-ready
+        deadline falls on, which differs from the calendar day for evening
+        windows (23:00 Saturday -> Sunday's target).
+        """
+        return self._get_target_for_day(
+            self._ev_min_soc_entities,
+            day_name.lower(),
             DEFAULT_EV_MIN_SOC_WEEKDAY,
             DEFAULT_EV_MIN_SOC_WEEKEND
         )

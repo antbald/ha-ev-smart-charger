@@ -1,6 +1,8 @@
 **EV Smart Charger — MVP**  
 Sensore di stato + select per la modalità. Base per strategie di ricarica.
 
+**v2.17.0** — Garanzia "auto pronta" per Night Smart Charge (incidente notte 2026-12-05 → 06: sessione fermata dopo 50 s e auto a ~43% invece del 70%). Con *Car Ready* attivo per il giorno target la soglia minima della batteria di casa viene ignorata: la ricarica continua (con una notifica informativa), la finestra notturna resta aperta fino all'orario car-ready, il giorno target (flag e target EV) segue la scadenza e non il giorno di calendario, la protezione da import di rete non ferma mai il caricatore e, se la scadenza è a rischio, la sessione passa da batteria a rete o avvisa. Con Car Ready disattivato non cambia nulla.
+
 **v2.16.3** — Correzioni (issue #69, #70). Hybrid Inverter Mode rispetta ora i limiti di amperaggio massimo solare e off-grid. Night Smart Charge in modalità rete non parte senza rete e, al ritorno della rete, attende 3 minuti di stabilità. Il testo della Live Activity (potenza, amperaggio, stato) si aggiorna ogni 5 minuti al massimo.
 
 **v2.16.1** — Nessuna modifica al codice (release rigenerata dopo la validazione CI).

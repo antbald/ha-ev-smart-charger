@@ -47,6 +47,7 @@ from .const import (
     HELPER_CAR_READY_FRIDAY_SUFFIX,
     HELPER_CAR_READY_SATURDAY_SUFFIX,
     HELPER_CAR_READY_SUNDAY_SUFFIX,
+    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_CAR_READY_TIME,
     DEFAULT_EV_MIN_SOC_WEEKDAY,
     DEFAULT_EV_MIN_SOC_WEEKEND,
@@ -71,10 +72,15 @@ from .utils.logging_helper import EVSCLogger
 from .utils import state_helper
 from .utils.mobile_notification_service import MobileNotificationService
 from .utils.astral_time_service import AstralTimeService
-from .utils.amperage_helper import StabilityTracker, GridImportProtection
+from .utils.amperage_helper import AmperageCalculator, StabilityTracker, GridImportProtection
 from .utils.time_parsing_service import TimeParsingService
 
 STOP_REASON_DEADLINE_OR_TARGET = "deadline_or_target_reached"
+_DAY_NAMES_LOWER = [
+    "monday", "tuesday", "wednesday", "thursday",
+    "friday", "saturday", "sunday",
+]
+
 STOP_REASON_HOME_BATTERY_MIN = "home_battery_min_reached"
 STOP_REASON_EV_TARGET = "ev_target_reached"
 STOP_REASON_CHARGER_NOT_CHARGING = "charger_not_charging"
@@ -227,6 +233,11 @@ class NightSmartCharge:
         self._last_completion_date = None  # Date when last completed
         self._last_diagnostic_log_time = None  # For throttling diagnostic logs
         self._preserve_skip_announced = False
+        # v2.17.0: one informational notification per night session when the
+        # home battery is drained below its minimum for a car_ready night, and
+        # one "may not be ready" warning per session.
+        self._home_override_notified = False
+        self._deadline_risk_notified = False
 
     @property
     def _automation_name(self) -> str:
@@ -637,6 +648,8 @@ class NightSmartCharge:
         sunrise = self._astral_service.get_next_sunrise_after(scheduled_time)
         if not sunrise:
             return False, "sunrise_unavailable"
+        # v2.17.0: car_ready ON keeps the window open until the car-ready deadline.
+        sunrise = self._extend_window_end_for_car_ready(sunrise, scheduled_time)
 
         grace_start = scheduled_time - timedelta(minutes=ACTIVATION_GRACE_BEFORE_MINUTES)
         grace_end = scheduled_time + timedelta(minutes=ACTIVATION_GRACE_AFTER_MINUTES)
@@ -690,10 +703,10 @@ class NightSmartCharge:
                 self.logger.info(f"Handover rejected - charger not ready (status: {charger_status})")
                 return False
 
-        ev_target_reached = await self.priority_balancer.is_ev_target_reached()
+        ev_target_reached = await self._is_session_ev_target_reached()
         if ev_target_reached:
             ev_soc = await self.priority_balancer.get_ev_current_soc()
-            ev_target = self.priority_balancer.get_ev_target_for_today()
+            ev_target = self._get_session_ev_target()
             self.logger.info(
                 f"Handover rejected - EV target already reached ({ev_soc}% >= {ev_target}%)"
             )
@@ -849,13 +862,13 @@ class NightSmartCharge:
         if new_state.state == old_state.state:
             return
 
-        # Only TODAY's entities express intent for the current session day.
+        # Only the TARGET DAY's entities express intent for the current session.
+        # v2.17.0: the target day is the day of the car-ready deadline (an
+        # evening window opening Saturday 23:00 belongs to Sunday).
         now = dt_util.now()
-        today_idx = now.weekday()
-        today_name = [
-            "monday", "tuesday", "wednesday", "thursday",
-            "friday", "saturday", "sunday",
-        ][today_idx]
+        target_day = self._get_target_day(now)
+        today_idx = target_day.weekday()
+        today_name = _DAY_NAMES_LOWER[today_idx]
         ev_targets = getattr(self.priority_balancer, "_ev_min_soc_entities", None)
         if not isinstance(ev_targets, dict):
             ev_targets = {}
@@ -871,7 +884,7 @@ class NightSmartCharge:
 
         # Charging must actually be needed again under the new settings.
         ev_soc = await self.priority_balancer.get_ev_current_soc()
-        ev_target = self.priority_balancer.get_ev_target_for_today()
+        ev_target = self._get_session_ev_target()
         if ev_soc >= ev_target:
             return
 
@@ -1000,6 +1013,10 @@ class NightSmartCharge:
             self.logger.warning("Could not determine sunrise time")
             return False
 
+        # v2.17.0: with car_ready ON the window ends at max(sunrise, car-ready
+        # deadline) so a morning plug-in before the deadline still charges.
+        sunrise = self._extend_window_end_for_car_ready(sunrise, scheduled_time)
+
         # Grace window: activate 2 min before → 5 min after scheduled time
         grace_start = scheduled_time - timedelta(minutes=ACTIVATION_GRACE_BEFORE_MINUTES)
         grace_end = scheduled_time + timedelta(minutes=ACTIVATION_GRACE_AFTER_MINUTES)
@@ -1097,7 +1114,7 @@ class NightSmartCharge:
                 self.logger.info(f"   Scheduled Time: {scheduled_time}")
                 self.logger.info(f"   Night Charge Amperage: {amperage}A")
                 self.logger.info(f"   Solar Forecast Threshold: {solar_threshold} kWh")
-                self.logger.info(f"   Car Ready Today ({today.capitalize()}): {car_ready_today}")
+                self.logger.info(f"   Car Ready (target day {_DAY_NAMES_LOWER[self._get_target_day(now).weekday()].capitalize()}): {car_ready_today}")
                 self.logger.info(f"   Car Ready Deadline: {car_ready_deadline}")
             except Exception as e:
                 self.logger.error(f"Error logging configuration: {e}")
@@ -1107,12 +1124,12 @@ class NightSmartCharge:
             self.logger.info("📈 Current Readings:")
             ev_soc = await self.priority_balancer.get_ev_current_soc()
             home_soc = await self.priority_balancer.get_home_current_soc()
-            ev_target = self.priority_balancer.get_ev_target_for_today()
+            ev_target = self._get_session_ev_target()
             home_target = self.priority_balancer.get_home_target_for_today()
             pv_forecast = await self._get_pv_forecast()
 
             self.logger.info(f"   EV SOC: {ev_soc}%")
-            self.logger.info(f"   EV Target (today): {ev_target}%")
+            self.logger.info(f"   EV Target (target day): {ev_target}%")
             self.logger.info(f"   Home Battery SOC: {home_soc}%")
             self.logger.info(f"   Home Battery Target (today): {home_target}%")
             self.logger.info(f"   Home Battery Min SOC: {self._get_home_battery_min_soc()}%")
@@ -1139,7 +1156,11 @@ class NightSmartCharge:
             # v1.4.10: Enhanced pre-flight check with car_ready emergency override
             car_ready_today = self._get_car_ready_for_today()
             preserve_home_battery = self._is_preserve_home_battery_enabled()
-            ev_target_entity = self.priority_balancer._ev_min_soc_entities.get(today)
+            # v2.17.0: the EV target entity of the TARGET day (deadline day).
+            target_day_name = _DAY_NAMES_LOWER[self._get_target_day(now).weekday()]
+            ev_target_entity = self.priority_balancer._ev_min_soc_entities.get(
+                target_day_name
+            )
 
             if car_ready_today or not preserve_home_battery:
                 self._preserve_skip_announced = False
@@ -1186,7 +1207,7 @@ class NightSmartCharge:
                 monitoring_sensors = {
                     "Charger Status": self._charger_status,
                     "EV SOC": self.priority_balancer._soc_car,
-                    f"EV Target ({today.capitalize()})": ev_target_entity,
+                    f"EV Target ({target_day_name.capitalize()})": ev_target_entity,
                 }
     
                 unavailable_monitoring = []
@@ -1218,7 +1239,7 @@ class NightSmartCharge:
                 critical_sensors = {
                     "Charger Status": self._charger_status,
                     "EV SOC": self.priority_balancer._soc_car,
-                    f"EV Target ({today.capitalize()})": ev_target_entity,
+                    f"EV Target ({target_day_name.capitalize()})": ev_target_entity,
                 }
     
                 unavailable = []
@@ -1290,9 +1311,9 @@ class NightSmartCharge:
             # Step 3: Check if EV target reached
             self.logger.info(f"{self.logger.EV} Step 3: Check EV target SOC")
     
-            ev_target_reached = await self.priority_balancer.is_ev_target_reached()
+            ev_target_reached = await self._is_session_ev_target_reached()
             ev_soc = await self.priority_balancer.get_ev_current_soc()
-            ev_target = self.priority_balancer.get_ev_target_for_today()
+            ev_target = self._get_session_ev_target()
     
             self.logger.sensor_value("Current EV SOC", ev_soc, "%")
             self.logger.sensor_value("Target EV SOC", ev_target, "%")
@@ -1504,13 +1525,14 @@ class NightSmartCharge:
 
         amperage = self._get_night_charge_amperage()
         home_min_soc = self._get_home_battery_min_soc()
-        ev_target = self.priority_balancer.get_ev_target_for_today()
+        ev_target = self._get_session_ev_target()
         threshold = self._get_solar_threshold()
 
         # ========== PRE-CHECK: Home Battery SOC (v1.3.13+) ==========
         self.logger.info(f"{self.logger.BATTERY} Pre-check: Validating home battery SOC...")
         home_soc = await self.priority_balancer.get_home_current_soc()
 
+        home_override_at_start = False
         if home_soc <= home_min_soc:
             # Battery below threshold!
             self.logger.warning(
@@ -1518,17 +1540,22 @@ class NightSmartCharge:
                 f"{home_soc}% <= {home_min_soc}%"
             )
 
-            # Check car_ready flag for today
+            # Check car_ready flag for the target day
             car_ready_today = self._get_car_ready_for_today()
 
             if car_ready_today:
-                # Car needed → Fallback to GRID
+                # v2.17.0: car_ready ON → the home battery minimum is irrelevant.
+                # The EV MUST reach its target by the car-ready deadline, so the
+                # battery may be drained below the minimum (down to the
+                # inverter's own floor). Previously this branch fell back to
+                # GRID mode, where a "battery first" hybrid inverter drained the
+                # same battery anyway.
+                home_override_at_start = True
                 self.logger.warning(
-                    f"{self.logger.CAR} Car ready flag is ON for today → "
-                    f"Fallback to GRID MODE to ensure EV is ready in the morning"
+                    f"{self.logger.CAR} Car ready flag is ON for the target day → "
+                    f"home battery minimum ignored, starting BATTERY MODE to "
+                    f"ensure EV is ready by the deadline"
                 )
-                await self._start_grid_charge(pv_forecast)
-                return
             else:
                 # Car not needed → SKIP
                 self.logger.info(
@@ -1551,7 +1578,8 @@ class NightSmartCharge:
                 self.logger.separator()
                 return
 
-        self.logger.success(f"Home battery SOC check passed: {home_soc}% > {home_min_soc}%")
+        if not home_override_at_start:
+            self.logger.success(f"Home battery SOC check passed: {home_soc}% > {home_min_soc}%")
         # ========== END PRE-CHECK ==========
 
         self.logger.info(f"   Charger amperage: {amperage}A")
@@ -1597,6 +1625,13 @@ class NightSmartCharge:
                     "pv_forecast": pv_forecast,
                 },
             )
+
+            # v2.17.0: car_ready ON with the home battery already at/below its
+            # minimum → one informational notification, and a deadline
+            # feasibility check at the configured night amperage.
+            if home_override_at_start:
+                await self._notify_home_battery_override(home_soc, home_min_soc)
+            await self._check_deadline_feasibility(amperage)
 
             # v1.6.1: Send notification ONLY after confirmed charger start
             try:
@@ -1710,45 +1745,36 @@ class NightSmartCharge:
         self.logger.sensor_value(f"{self.logger.HOME} Home Battery SOC", home_soc, "%")
         self.logger.sensor_value("   Minimum threshold", home_min, "%")
 
-        if home_soc <= home_min:
+        if home_soc <= home_min and self._get_car_ready_for_today():
+            # v2.17.0: car_ready ON → the home battery minimum is irrelevant.
+            # The EV MUST reach its target by the car-ready deadline, so keep
+            # charging from the home battery (down to the inverter's own floor)
+            # instead of switching to grid or stopping. The previous
+            # battery→grid fallback is gone: on "battery first" hybrid
+            # inverters grid mode drains the same battery, so it only added a
+            # restart and a terminal-stop risk.
+            self.logger.warning(
+                f"{self.logger.HOME} Home battery at/below minimum "
+                f"({home_soc}% <= {home_min}%) but car_ready is ON - "
+                "minimum ignored, charging continues"
+            )
+            await self._notify_home_battery_override(home_soc, home_min)
+        elif home_soc <= home_min:
             self.logger.warning(f"{self.logger.STOP} Home battery threshold reached!")
             self.logger.warning(f"   Current: {home_soc}% <= Minimum: {home_min}%")
-            car_ready_today = self._get_car_ready_for_today()
-
-            if car_ready_today:
-                self.logger.warning("   Car ready is ON - switching to GRID fallback")
-
-                # Stop battery monitor before transition to avoid overlapping callbacks.
-                if self._battery_monitor_unsub:
-                    self._battery_monitor_unsub()
-                    self._battery_monitor_unsub = None
-
-                await self._stop_charger_with_control(
-                    f"Battery min reached ({home_soc}% <= {home_min}%) - switching to grid"
-                )
-
-                try:
-                    pv_forecast = await self._get_pv_forecast()
-                    await self._start_grid_charge(pv_forecast)
-                    self.logger.success("Battery→Grid fallback completed successfully")
-                except Exception as ex:
-                    self.logger.error(f"Grid fallback failed after battery threshold stop: {ex}")
-                    await self._complete_night_charge(STOP_REASON_GRID_FALLBACK_FAILED, terminal=True)
-                return
-
             self.logger.warning("   Car ready is OFF - stopping session to protect home battery")
             await self._stop_charger_with_control(
                 f"Home battery protection ({home_soc}% <= {home_min}%)"
             )
             await self._complete_night_charge(STOP_REASON_HOME_BATTERY_MIN, terminal=True)
             return
-
-        self.logger.success(f"Home battery above minimum ({home_soc}% > {home_min}%)")
+        else:
+            self.logger.success(f"Home battery above minimum ({home_soc}% > {home_min}%)")
 
         # Check 2: EV SOC target (via Priority Balancer)
-        ev_target_reached = await self.priority_balancer.is_ev_target_reached()
+        ev_target_reached = await self._is_session_ev_target_reached()
         ev_soc = await self.priority_balancer.get_ev_current_soc()
-        ev_target = self.priority_balancer.get_ev_target_for_today()
+        ev_target = self._get_session_ev_target()
 
         self.logger.sensor_value(f"{self.logger.EV} EV Battery SOC", ev_soc, "%")
         self.logger.sensor_value("   Target", ev_target, "%")
@@ -1771,11 +1797,168 @@ class NightSmartCharge:
             target_soc=ev_target,
         )
 
+        # Check 2.5 (v2.17.0): car_ready deadline feasibility. When grid-import
+        # protection has reduced the amperage so far that the EV can no longer
+        # reach its target by the deadline, escalate to GRID mode (full night
+        # amperage).
+        if await self._escalate_to_grid_if_deadline_at_risk(current_time):
+            return
+
         # Check 3: Dynamic amperage management (v1.3.23)
         await self._handle_dynamic_amperage()
 
         self.logger.info("Monitoring will continue...")
         self.logger.separator()
+
+    async def _notify_home_battery_override(self, home_soc: float, home_min: float) -> None:
+        """Once per session: car_ready keeps charging below the home battery minimum (v2.17.0)."""
+        if self._home_override_notified:
+            return
+        self._home_override_notified = True
+        deadline = self._get_car_ready_time()
+        await self._emit_diagnostic(
+            event="night_charge_home_battery_override",
+            result="continued",
+            reason_code="car_ready_home_battery_override",
+            reason_detail=(
+                f"car_ready ON: charging continues with home battery at "
+                f"{home_soc}% (minimum {home_min}%)"
+            ),
+            raw_values={
+                "home_soc": home_soc,
+                "home_min_soc": home_min,
+                "deadline": deadline.strftime("%H:%M"),
+            },
+            severity="warning",
+        )
+        try:
+            await self._mobile_notifier.send_night_charge_info_notification(
+                "mobile.night_charge_home_battery_override.message",
+                time=deadline.strftime("%H:%M"),
+                soc=f"{home_soc:.0f}",
+                min=f"{home_min:.0f}",
+            )
+        except Exception as ex:
+            self.logger.warning(f"Home battery override notification failed (non-critical): {ex}")
+
+    async def _estimate_hours_to_target(self, amps: float) -> float | None:
+        """Hours needed to reach the session target at ``amps`` (v2.17.0).
+
+        energy = (target - SOC)% x battery capacity; power = amps x voltage x
+        0.9 charging efficiency. None when the EV SOC cannot be read.
+        """
+        try:
+            ev_soc = await self.priority_balancer.get_ev_current_soc()
+            ev_target = self._get_session_ev_target()
+            if ev_soc is None or ev_target is None or not amps or amps <= 0:
+                return None
+            capacity = self.config.get(CONF_BATTERY_CAPACITY) or DEFAULT_BATTERY_CAPACITY
+            energy_kwh = max(0.0, (ev_target - ev_soc)) / 100.0 * float(capacity)
+            power_kw = amps * self._power_model.effective_voltage / 1000.0 * 0.9
+            if power_kw <= 0:
+                return None
+            return energy_kwh / power_kw
+        except (TypeError, ValueError):
+            return None
+
+    async def _check_deadline_feasibility(self, amps: float) -> None:
+        """Once per session: warn when the EV may miss its car_ready deadline (v2.17.0).
+
+        Never blocks charging; car_ready ON only.
+        """
+        if self._deadline_risk_notified:
+            return
+        try:
+            if not self._get_car_ready_for_today():
+                return
+            now = dt_util.now()
+            deadline = self._get_car_ready_time(now)
+            hours_left = (deadline - now).total_seconds() / 3600.0
+            needed = await self._estimate_hours_to_target(amps)
+            if needed is None or needed <= hours_left:
+                return
+            self._deadline_risk_notified = True
+            target = self._get_session_ev_target()
+            self.logger.warning(
+                f"{self.logger.ALERT} EV may not reach {target}% by "
+                f"{deadline.strftime('%H:%M')}: needs {needed:.1f}h at {amps}A, "
+                f"{hours_left:.1f}h left"
+            )
+            await self._emit_diagnostic(
+                event="night_charge_deadline_at_risk",
+                result="warning",
+                reason_code="deadline_at_risk",
+                reason_detail=(
+                    f"Estimated {needed:.1f}h to reach {target}% at {amps}A, "
+                    f"{hours_left:.1f}h left until {deadline.strftime('%H:%M')}"
+                ),
+                raw_values={
+                    "needed_hours": round(needed, 2),
+                    "hours_left": round(hours_left, 2),
+                    "amperage": amps,
+                    "ev_target": target,
+                },
+                severity="warning",
+            )
+            await self._mobile_notifier.send_night_charge_info_notification(
+                "mobile.night_charge_deadline_at_risk.message",
+                target=target,
+                time=deadline.strftime("%H:%M"),
+            )
+        except Exception as ex:
+            self.logger.warning(f"Deadline feasibility check failed (non-critical): {ex}")
+
+    async def _escalate_to_grid_if_deadline_at_risk(self, current_time: datetime) -> bool:
+        """Battery mode, car_ready ON: switch to GRID when the deadline is at risk (v2.17.0).
+
+        Triggers when the estimate at the CURRENT amperage exceeds the hours
+        left and the current amperage is below the configured night amperage
+        (grid-import protection reduced it). Returns True when the monitor tick
+        must end (a switch was attempted).
+        """
+        if not self._get_car_ready_for_today():
+            return False
+        current_amps = await self.charger_controller.get_current_amperage()
+        night_amps = self._get_night_charge_amperage()
+        if not current_amps or not night_amps or current_amps >= night_amps:
+            return False
+        needed = await self._estimate_hours_to_target(current_amps)
+        if needed is None:
+            return False
+        deadline = self._get_car_ready_time(current_time)
+        hours_left = (deadline - current_time).total_seconds() / 3600.0
+        if needed <= hours_left:
+            return False
+        if self._power_model.is_grid_available(self.hass) is False:
+            self.logger.warning(
+                f"{self.logger.GRID} Deadline at risk but grid unavailable - "
+                "staying in battery mode"
+            )
+            return False
+
+        self.logger.warning(
+            f"{self.logger.DECISION} Deadline at risk: {needed:.1f}h needed at "
+            f"{current_amps}A, {hours_left:.1f}h left - switching to GRID mode "
+            f"at {night_amps}A"
+        )
+        # Stop battery monitor before transition to avoid overlapping callbacks.
+        if self._battery_monitor_unsub:
+            self._battery_monitor_unsub()
+            self._battery_monitor_unsub = None
+        await self._stop_charger_with_control(
+            f"Deadline at risk at {current_amps}A - switching to grid"
+        )
+        try:
+            pv_forecast = await self._get_pv_forecast()
+            await self._start_grid_charge(pv_forecast)
+            if self._active_mode != NIGHT_CHARGE_MODE_GRID:
+                raise RuntimeError("grid start held or blocked")
+            self.logger.success("Battery→Grid escalation completed successfully")
+        except Exception as ex:
+            self.logger.error(f"Grid escalation failed: {ex}")
+            # Non-terminal: next periodic tick re-evaluates (state ready, no cooldown).
+            await self._complete_night_charge(STOP_REASON_GRID_FALLBACK_FAILED, terminal=False)
+        return True
 
     async def _handle_grid_availability(self, current_time: datetime) -> bool:
         """Grid-loss stop / resume state machine for grid mode (v2.15.0, #66).
@@ -1843,7 +2026,7 @@ class NightSmartCharge:
 
     async def _resume_after_grid_restore(self) -> None:
         """Restart grid-mode charging once the grid is stably back (#66)."""
-        if await self.priority_balancer.is_ev_target_reached():
+        if await self._is_session_ev_target_reached():
             self.logger.info("Grid restored but EV target already reached - completing session")
             self._waiting_for_grid = False
             await self._complete_night_charge(STOP_REASON_EV_TARGET, terminal=True)
@@ -1929,9 +2112,9 @@ class NightSmartCharge:
             return
 
         # Check 1: EV target SOC reached
-        ev_target_reached = await self.priority_balancer.is_ev_target_reached()
+        ev_target_reached = await self._is_session_ev_target_reached()
         ev_soc = await self.priority_balancer.get_ev_current_soc()
-        ev_target = self.priority_balancer.get_ev_target_for_today()
+        ev_target = self._get_session_ev_target()
 
         self.logger.sensor_value(f"{self.logger.EV} EV Battery SOC", ev_soc, "%")
         self.logger.sensor_value("   Target", ev_target, "%")
@@ -1987,7 +2170,23 @@ class NightSmartCharge:
                     and grid_import < threshold
                     and home_soc <= home_min
                 )
-                if masking:
+                if masking and self._get_car_ready_for_today():
+                    # v2.17.0: car_ready ON → never stop for the home battery
+                    # minimum. The EV MUST reach its target by the car-ready
+                    # deadline; the inverter's own floor ends the drain. This
+                    # check forfeited the night of 2026-12-05 (stopped 50 s
+                    # after start, EV left at ~43% vs 70%).
+                    self._grid_battery_masking_tracker.start_tracking()
+                    if self._grid_battery_masking_tracker.is_stable(sustain):
+                        self.logger.warning(
+                            f"{self.logger.HOME} Home battery masking in grid mode "
+                            f"(discharge {discharge:.0f}W, grid {grid_import:.0f}W, "
+                            f"SOC {home_soc}% <= {home_min}%) but car_ready is ON - "
+                            "minimum ignored, charging continues"
+                        )
+                        await self._notify_home_battery_override(home_soc, home_min)
+                        self._grid_battery_masking_tracker.reset()
+                elif masking:
                     self._grid_battery_masking_tracker.start_tracking()
                     elapsed = self._grid_battery_masking_tracker.get_elapsed()
                     if self._grid_battery_masking_tracker.is_stable(sustain):
@@ -2150,7 +2349,7 @@ class NightSmartCharge:
         self.logger.start(f"{self.logger.GRID} Grid charge mode")
 
         amperage = self._get_night_charge_amperage()
-        ev_target = self.priority_balancer.get_ev_target_for_today()
+        ev_target = self._get_session_ev_target()
         threshold = self._get_solar_threshold()
 
         self.logger.info(f"   Charger amperage: {amperage}A")
@@ -2195,6 +2394,9 @@ class NightSmartCharge:
                     "threshold": threshold,
                 },
             )
+
+            # v2.17.0: warn once if the EV cannot reach the target by the deadline.
+            await self._check_deadline_feasibility(amperage)
 
             # v1.6.1: Send notification ONLY after confirmed charger start
             try:
@@ -2355,6 +2557,19 @@ class NightSmartCharge:
                     )
                 return
 
+            # v2.17.0: with car_ready ON, grid-import protection may reduce the
+            # amperage but must never stop the charger — at the minimum level
+            # adjust_for_grid_import() would stop it (next level down is 0).
+            levels = self._power_model.amp_levels
+            if AmperageCalculator.get_next_level_down(current_amps, levels) == 0:
+                self.logger.warning(
+                    f"   Car ready is ON - already at the minimum amperage "
+                    f"({current_amps}A), keeping the charger running despite grid import"
+                )
+                self._grid_import_trigger_time = None
+                self._recovery_tracker.reset()
+                return
+
             result = await self._adjust_for_grid_import_with_control(
                 reason=f"Grid import protection ({grid_import:.0f}W > {grid_threshold:.0f}W)"
             )
@@ -2499,6 +2714,9 @@ class NightSmartCharge:
         # v2.14.0 (issue #63): the session start anchors the car-ready deadline
         # and the PV-handoff hard-cap; never let it outlive its session.
         self._night_session_start = None
+        # v2.17.0: per-session notification flags end with their session.
+        self._home_override_notified = False
+        self._deadline_risk_notified = False
 
         # Boost Charge can preempt Night Smart Charge while a monitor callback is already
         # running. In that race, this cleanup must not mark the night session as completed
@@ -2798,6 +3016,10 @@ class NightSmartCharge:
         if now < grace_start:
             previous = scheduled - timedelta(days=1)
             sunrise = self._astral_service.get_next_sunrise_after(previous)
+            if sunrise:
+                # v2.17.0: car_ready ON keeps yesterday's night open until the
+                # car-ready deadline (e.g. a 23:15 window at 08:00, deadline 09:30).
+                sunrise = self._extend_window_end_for_car_ready(sunrise, previous)
             if sunrise and now < sunrise:
                 return previous
         return scheduled
@@ -2841,7 +3063,12 @@ class NightSmartCharge:
 
     def _get_car_ready_for_today(self) -> bool:
         """
-        Get car_ready flag for current day (v1.3.13+).
+        Get car_ready flag for the session's TARGET day (v1.3.13+).
+
+        v2.17.0: the target day is the day of the car-ready deadline
+        (``_get_target_day``), not the calendar day of the evaluation: a
+        window opening Saturday 23:00 prepares the car for Sunday, so Sunday's
+        flag applies.
 
         Returns:
             True if car needs to be ready in the morning (use grid as fallback)
@@ -2849,7 +3076,7 @@ class NightSmartCharge:
         """
         # Use HA timezone-aware clock to avoid day mismatches around midnight.
         # This is critical when night charge starts shortly after 00:00.
-        current_day = dt_util.now().weekday()
+        current_day = self._get_target_day().weekday()
 
         # Get entity for today
         entity_id = self._car_ready_entities.get(current_day)
@@ -2867,9 +3094,64 @@ class NightSmartCharge:
 
         day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
         day_name = day_names[current_day]
-        self.logger.info(f"{self.logger.CALENDAR} Car ready flag for {day_name}: {car_ready}")
+        # v2.17.0: DEBUG, not INFO — the window check now reads the flag every
+        # minute all day (issue #40 log-noise rule).
+        self.logger.debug(
+            f"{self.logger.CALENDAR} Car ready flag for target day {day_name}: {car_ready}"
+        )
 
         return car_ready
+
+    def _get_target_day(self, now: datetime | None = None):
+        """Date of the day the car must be ready (v2.17.0).
+
+        The day of the car-ready deadline of the night this check belongs to
+        (anchored to the night window opening, midnight-safe since v2.14.0).
+        With a 00:01 window evaluated at 01:30 it equals the calendar day; with
+        a 23:00 window evaluated Saturday 23:30 it is Sunday.
+        """
+        return self._get_car_ready_time(now).date()
+
+    def _get_session_ev_target(self) -> int:
+        """EV target SOC of the session's target day (v2.17.0)."""
+        day_name = _DAY_NAMES_LOWER[self._get_target_day().weekday()]
+        return self.priority_balancer.get_ev_target_for_day(day_name)
+
+    async def _is_session_ev_target_reached(self) -> bool:
+        """True when the EV reached the TARGET day's EV target (v2.17.0)."""
+        ev_soc = await self.priority_balancer.get_ev_current_soc()
+        ev_target = self._get_session_ev_target()
+        reached = ev_soc >= ev_target
+        self.logger.info(
+            f"{self.logger.EV} EV target check (target day): "
+            f"{ev_soc}% >= {ev_target}% = {reached}"
+        )
+        return reached
+
+    def _car_ready_deadline_after(self, anchor: datetime) -> datetime:
+        """First occurrence of car_ready_time at or after ``anchor`` (v2.17.0)."""
+        time_state = state_helper.get_state(self.hass, self._car_ready_time_entity)
+        if not time_state or time_state in ("unknown", "unavailable"):
+            time_state = DEFAULT_CAR_READY_TIME
+        return TimeParsingService.time_string_to_next_occurrence(time_state, anchor)
+
+    def _extend_window_end_for_car_ready(
+        self, sunrise: datetime, anchor: datetime
+    ) -> datetime:
+        """Window end: sunrise, or max(sunrise, car-ready deadline) when car_ready ON.
+
+        v2.17.0: with car_ready ON the EV MUST be ready by the deadline whatever
+        time it was plugged in, so the window stays open past sunrise until the
+        deadline computed from the same window anchor. car_ready OFF returns
+        ``sunrise`` unchanged (v2.16.3 behaviour).
+        """
+        if not self._get_car_ready_for_today():
+            return sunrise
+        try:
+            deadline = self._car_ready_deadline_after(anchor)
+        except (ValueError, TypeError, IndexError):
+            return sunrise
+        return max(sunrise, deadline)
 
     def _get_car_ready_time(self, current_time: datetime | None = None) -> datetime:
         """
@@ -2882,11 +3164,8 @@ class NightSmartCharge:
         now the first occurrence of car_ready_time at or after the opening of
         the night window (see ``_get_night_window_anchor``).
         """
-        time_state = state_helper.get_state(self.hass, self._car_ready_time_entity)
-        if not time_state or time_state in ("unknown", "unavailable"):
-            time_state = DEFAULT_CAR_READY_TIME
         anchor = self._get_night_window_anchor(current_time or dt_util.now())
-        return TimeParsingService.time_string_to_next_occurrence(time_state, anchor)
+        return self._car_ready_deadline_after(anchor)
 
     def _get_night_window_anchor(self, current_time: datetime) -> datetime:
         """
@@ -2977,7 +3256,7 @@ class NightSmartCharge:
                 return True, f"Car ready deadline reached ({car_ready_time.strftime('%H:%M')})"
 
             # Before deadline - check EV target
-            ev_target_reached = await self.priority_balancer.is_ev_target_reached()
+            ev_target_reached = await self._is_session_ev_target_reached()
             if ev_target_reached:
                 return True, "EV target reached"
 
@@ -3048,7 +3327,7 @@ class NightSmartCharge:
         try:
             # Get current SOC and target
             current_soc = await self.priority_balancer.get_ev_current_soc()
-            target_soc = self.priority_balancer.get_ev_target_for_today()
+            target_soc = self._get_session_ev_target()
 
             if current_soc is None:
                 self.logger.warning(

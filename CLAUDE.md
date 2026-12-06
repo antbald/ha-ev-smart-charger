@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a **Home Assistant custom integration** for intelligent EV charging control. It manages EV charger automation based on solar production, time of day, battery levels, grid import protection, and intelligent priority balancing between EV and home battery charging.
 
 **Domain:** `ev_smart_charger`
-**Current Version:** 2.16.3
+**Current Version:** 2.17.0
 **Installation:** HACS custom repository or manual installation to `custom_components/ev_smart_charger`
 
 ## Development Commands
@@ -253,10 +253,12 @@ Updates `evsc_priority_daily_state` sensor with:
 **Battery Mode Pre-Check (v1.3.13+):**
 - Before starting charger, validates home battery SOC
 - If home SOC <= threshold:
-  - Check car_ready flag for current day (Mon-Sun)
-  - If car_ready = TRUE → Fallback to GRID MODE (ensures car ready in morning)
+  - Check car_ready flag for the **target day** (day of the car-ready deadline, v2.17.0)
+  - If car_ready = TRUE → **v2.17.0: threshold ignored, BATTERY MODE starts anyway** (the EV must be ready by `evsc_car_ready_time`; the old grid fallback drained the same battery on "battery first" hybrid inverters)
   - If car_ready = FALSE → SKIP charging (wait for solar surplus)
-- Prevents 15-second discharge before monitor detects low battery
+- Prevents 15-second discharge before monitor detects low battery (car_ready OFF)
+
+**Car-ready guarantee (v2.17.0):** with car_ready ON for the target day the home-battery minimum SOC is irrelevant (battery pre-check, battery monitor Check 1 and grid-monitor masking Check 1.5 never stop/skip/reroute), the night window ends at `max(sunrise, car_ready deadline)`, grid-import protection never stops the charger at the minimum amperage, a feasibility check escalates battery → grid and warns, and flag/EV target are read for the target day (`_get_target_day`, `_get_session_ev_target`, `_is_session_ev_target_reached`). car_ready OFF is unchanged.
 
 **Key Methods:**
 - `async_setup()` - Sets up time-based trigger, discovers car_ready switches
@@ -759,6 +761,92 @@ async def _set_amperage(self, target_amperage: int):
 - **Sensor Unavailability:** When amperage sensor returns None/unavailable (e.g., charger offline), `get_int(entity, default=None)` returns None without warnings (v1.3.7+). The system maintains current state until sensor becomes available again.
 
 ## Version History
+
+### v2.17.0 (2026-12-06)
+**FIX: Car-ready guarantee for Night Smart Charge — home-battery minimum ignored when car_ready is ON, target day, window to the deadline, no stop on grid import, deadline feasibility**
+
+**Real incident (night 2026-12-05 → 06).** `night_charge_time = 00:01`, `car_ready_time = 09:30`,
+Sunday `car_ready` ON, Sunday EV target 70 %. The PV forecast (11.9 kWh < 15 kWh threshold)
+selected grid mode and the session started at 01:22:18. At 01:23:08 Check 1.5 of
+`_async_monitor_grid_charge` (the v2.4.0 / issue #33 home-battery masking protection) stopped it
+**terminally** (`completed_today`, no retry): `Home battery masking in grid mode: discharge
+5708W, grid 0W, SOC 19.0% <= 30.0%`. The hybrid inverter ("battery first", LuxPower) was feeding
+the EV from the home battery, so grid import stayed at 0 W and the floor tripped. In the morning
+the EV was at ~43 % against its 70 % target although the user had explicitly said "the car must be
+ready". The PV forecast never skips a car_ready=ON night (it only selects battery vs grid), but
+several other paths could silently forfeit one.
+
+**Rule (maintainer decision).** With car_ready ON for the **target day** the EV MUST reach that
+day's EV target by `car_ready_time`, whatever time it was plugged in; **the home-battery minimum SOC
+is irrelevant** (the battery may be drained down to the inverter's own floor). A car_ready=ON
+session ends terminally only for: EV target reached, deadline passed, unplugged / charge complete,
+measured-power blind spot, Stop Charging / Forza Ricarica / Boost. **car_ready OFF is byte-for-byte
+v2.16.3.**
+
+**1. Target day.** `_get_car_ready_for_today()` and the EV target read the calendar day of the
+evaluation, so a window opening Saturday 23:00 used Saturday's flag/target for a car needed on
+Sunday. New `NightSmartCharge._get_target_day()` = date of `_get_car_ready_time()` (deadline
+anchored to the window opening, midnight-safe since v2.14.0); `_get_car_ready_for_today()` now reads
+that weekday; new `_get_session_ev_target()` and `_is_session_ev_target_reached()` replace every
+`priority_balancer.get_ev_target_for_today()` / `is_ev_target_reached()` use in the module
+(evaluation, handover, both monitors, `_should_stop_for_deadline`, `_resume_after_grid_restore`,
+user-intent listener — which now follows the target day's entities —, energy forecast, diagnostic
+snapshot, `ev_target_entity` lookup). `PriorityBalancer.get_ev_target_for_day(day_name)` added
+(`_get_target_for_today` refactored into `_get_target_for_day`; `get_ev_target_for_today()` is a thin
+wrapper, other callers unchanged).
+
+**2. Window to the deadline.** `_is_in_active_window` (STEP 3), `_is_in_active_window_for_handover`
+and `_resolve_night_window_start` use `_extend_window_end_for_car_ready(sunrise, anchor)`:
+`max(sunrise, car_ready deadline)` when car_ready is ON (deadline from the same window anchor via the
+new `_car_ready_deadline_after`, shared with `_get_car_ready_time`), plain sunrise otherwise. A
+plug-in at 08:00 with a 09:30 deadline now starts a session; a 23:15 window still resolves correctly
+at 08:00.
+
+**3. Home-battery minimum ignored with car_ready ON.** `_start_battery_charge` pre-check starts
+battery mode instead of falling back to grid; `_async_monitor_battery_charge` Check 1 no longer
+stops or switches to grid (the old battery→grid fallback branch is removed); the grid-mode masking
+Check 1.5 never stops (tracker reset, charging continues). car_ready OFF keeps all three protections.
+`_notify_home_battery_override()` sends ONE informational notification per session (new
+`MobileNotificationService.send_night_charge_info_notification(message_key, **params)`, same toggle /
+presence filter / tag as the other Night Charge notifications; key
+`mobile.night_charge_home_battery_override.message`, EN/IT/NL) and emits the diagnostic event
+`night_charge_home_battery_override` (warning).
+
+**4. Grid-import protection never stops a car_ready=ON session.** `_handle_dynamic_amperage`
+no longer calls `adjust_for_grid_import()` when the next level down is 0 (i.e. at the minimum
+amperage): it logs and keeps charging at the floor.
+
+**5. Deadline feasibility.** `_estimate_hours_to_target(amps)` = (target − SOC)% × battery capacity
+(`CONF_BATTERY_CAPACITY`, default `DEFAULT_BATTERY_CAPACITY`) / (amps × effective voltage × 0.9).
+`_escalate_to_grid_if_deadline_at_risk()` (battery monitor, car_ready ON): when the estimate at the
+current amperage exceeds the hours left and the amperage is below the configured night amperage,
+switch to grid mode (skipped while `grid_available` is explicitly OFF).
+`_check_deadline_feasibility()` runs once per session at start (both modes): if even the night
+amperage cannot reach the target in time, ONE notification (`mobile.night_charge_deadline_at_risk.message`,
+EN/IT/NL) + diagnostic `night_charge_deadline_at_risk`; it never blocks charging.
+
+**6. No terminal stop on a failed escalation.** The battery→grid escalation completes with
+`_complete_night_charge(STOP_REASON_GRID_FALLBACK_FAILED, terminal=False)` on failure (also when the
+grid start is silently held), so the next periodic tick re-evaluates (state `ready`, no cooldown).
+
+**Files**: `night_smart_charge.py`, `priority_balancer.py`, `utils/mobile_notification_service.py`,
+`localization.py`, `const.py`, `manifest.json`, `README.md`, `CLAUDE.md`, `info.md`,
+`docs/SSOT.md`, `docs/CODEBASE_MAP.md`, `docs/README.nl.md`; tests: NEW
+`tests/test_v2170_car_ready_guarantee.py` (22: incident regression — masking with car_ready ON does
+not stop and notifies once, OFF still stops, battery pre-check / monitor ignore the minimum, no stop
+at the minimum amperage, target day for evening and after-midnight windows, window extension and
+late arrival at the deadline morning, feasibility escalation / warning); updated
+`tests/test_night_smart_charge.py` and `tests/test_night_smart_charge_scenarios.py` (fixtures bridge
+the new session-target helpers to the balancer mocks; the home-min battery→grid fallback test and
+scenario 3a now assert the new car_ready ON behaviour; masking-stop and armed-window tests pin
+car_ready OFF; the timezone flag test evaluates inside the window). `VERSION = "2.17.0"`.
+No entity / config-flow change (78 / 63). Full suite green: **445 passed / 0 failed**.
+
+**Upgrade priority**: 🔴 STRONGLY RECOMMENDED for everyone using car_ready — especially hybrid
+"battery first" inverters, where a grid-mode night could be killed 50 s after it started and leave
+the car uncharged.
+
+---
 
 ### v2.16.3 (2026-11-16)
 **FIX: Hybrid Mode ignored amperage caps (#69a), Night grid start during outage (#69b), stale Live Activity text (#70)**

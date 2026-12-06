@@ -103,6 +103,17 @@ async def night_charge(hass, mock_priority_balancer, mock_charger_controller):
         hass.states.async_set(f"input_boolean.test_evsc_car_ready_{day}", "on")
 
     await night_charge.async_setup()
+
+    # v2.17.0: Night Smart Charge reads the session (target-day) EV target through
+    # _get_session_ev_target / _is_session_ev_target_reached. These tests mock the
+    # balancer's today-based API directly, so bridge the new helpers to those
+    # mocks (the new helpers are covered in test_v2170_car_ready_guarantee.py).
+    night_charge._get_session_ev_target = (
+        lambda: night_charge.priority_balancer.get_ev_target_for_today()
+    )
+    night_charge._is_session_ev_target_reached = (
+        lambda: night_charge.priority_balancer.is_ev_target_reached()
+    )
     return night_charge
 
 
@@ -500,15 +511,17 @@ async def test_get_car_ready_for_today_uses_ha_timezone(hass, night_charge):
     }
 
     # If HA time says Thursday, we must read Thursday flag (ON).
+    # v2.17.0: the flag is the TARGET day's; at 01:30 the 01:00 window is open and
+    # its car-ready deadline (08:00) falls on Thursday.
     with patch(
         "custom_components.ev_smart_charger.night_smart_charge.dt_util.now",
-        return_value=datetime(2026, 3, 5, 0, 1, 0),
+        return_value=datetime(2026, 3, 5, 1, 30, 0),
     ):
         assert night_charge._get_car_ready_for_today() is True
 
 
-async def test_monitor_battery_fallbacks_to_grid_when_car_ready_on(hass, night_charge):
-    """Home battery min in battery mode must transition to grid when car_ready is ON."""
+async def test_monitor_battery_keeps_charging_below_min_when_car_ready_on(hass, night_charge):
+    """v2.17.0: car_ready ON ignores the home battery minimum (no grid fallback, no stop)."""
     night_charge._night_charge_active = True
     night_charge._active_mode = NIGHT_CHARGE_MODE_BATTERY
     night_charge._session_state = "active"
@@ -525,22 +538,16 @@ async def test_monitor_battery_fallbacks_to_grid_when_car_ready_on(hass, night_c
     night_charge.priority_balancer.get_ev_current_soc = AsyncMock(return_value=40)
     night_charge.priority_balancer.get_ev_target_for_today = MagicMock(return_value=80)
     night_charge._get_pv_forecast = AsyncMock(return_value=5.0)
-
-    async def _fake_grid_start(_pv_forecast):
-        night_charge._night_charge_active = True
-        night_charge._active_mode = NIGHT_CHARGE_MODE_GRID
-
-    night_charge._start_grid_charge = AsyncMock(side_effect=_fake_grid_start)
+    night_charge._start_grid_charge = AsyncMock()
+    night_charge._handle_dynamic_amperage = AsyncMock()
 
     await night_charge._async_monitor_battery_charge(None)
 
-    night_charge.charger_controller.stop_charger.assert_awaited_once()
-    night_charge._start_grid_charge.assert_awaited_once_with(5.0)
+    night_charge.charger_controller.stop_charger.assert_not_awaited()
+    night_charge._start_grid_charge.assert_not_awaited()
     assert night_charge.is_active() is True
-    assert night_charge.get_active_mode() == NIGHT_CHARGE_MODE_GRID
+    assert night_charge.get_active_mode() == NIGHT_CHARGE_MODE_BATTERY
     assert night_charge._session_state == "active"
-    assert night_charge._last_completion_time is None
-    assert night_charge._last_completion_date is None
 
 
 async def test_monitor_battery_stops_terminal_when_car_ready_off(hass, night_charge):
@@ -880,7 +887,11 @@ async def _prime_grid_masking(
 
 
 async def test_grid_masking_stops_when_sustained(hass, night_charge):
-    """Battery draining (grid ~0) with SOC at/below floor, sustained → stop."""
+    """Battery draining (grid ~0) with SOC at/below floor, sustained → stop.
+
+    v2.17.0: the stop applies to car_ready OFF only (car_ready ON never stops).
+    """
+    night_charge._get_car_ready_for_today = MagicMock(return_value=False)
     await _prime_grid_masking(
         hass, night_charge, discharge=3500, grid_import=0, home_soc=15
     )
@@ -1537,6 +1548,8 @@ async def test_armed_window_without_session_disarms_past_stop_condition(
     completed_today latch and NO cooldown. Regression for the 2026-07-21
     incident: state stayed 'active' via hysteresis all night with no EV
     connected, so the 08:13 plug-in launched a daylight battery session."""
+    # v2.17.0: these are car_ready OFF scenarios (sunrise-bounded window).
+    night_charge._get_car_ready_for_today = MagicMock(return_value=False)
     now = dt_util.now()
     night_charge._session_state = "active"
     assert night_charge.is_active() is False  # no session running
@@ -1599,6 +1612,8 @@ async def test_late_arrival_past_sunrise_does_not_start_phantom_session(
     """v2.9.2 end-to-end regression for 2026-07-21: plug-in at 08:13 with the
     window still armed from 00:01 must NOT start a session (no notification,
     no completed_today, no cooldown) — Solar Surplus handles the morning."""
+    # v2.17.0: these are car_ready OFF scenarios (sunrise-bounded window).
+    night_charge._get_car_ready_for_today = MagicMock(return_value=False)
     now = dt_util.now()
     night_charge._boost_charge = None
     night_charge._session_state = "active"  # armed since 00:01, no session

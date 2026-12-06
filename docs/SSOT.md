@@ -259,6 +259,11 @@ mode monitors (15 s).
   the window opening minus the activation grace), so a window that opens before
   midnight (e.g. 23:13 → deadline 06:50) targets the next morning instead of a
   deadline already in the past.
+  Since v2.17.0 the car_ready flag and the EV target are those of the **target
+  day** (`_get_target_day()` = date of the deadline, so a Saturday 23:00 window
+  uses Sunday's flag and target; `_get_session_ev_target()` /
+  `_is_session_ev_target_reached()`), and the window itself stays open until
+  `max(sunrise, deadline)` (see §4.2.3).
 - **`car_ready` OFF** day: stop at **astronomical sunrise** (legacy) UNLESS
   `evsc_night_pv_handoff_threshold > 0` (opt-in). When enabled, the sunrise stop
   is **replaced** by a PV-production handoff: continue past sunrise and stop once
@@ -292,8 +297,10 @@ AND home_soc            <= evsc_home_battery_min_soc     # battery at/below its 
 
 - **Opt-in / additive**: gated on a mapped `battery_power` sensor
   (`read_battery_discharge()` returns `None` when unconfigured → no-op,
-  byte-for-byte). `car_ready` is intentionally ignored (the floor is a hard
-  protection); the stop is terminal, consistent with battery mode's home-min stop.
+  byte-for-byte). **v2.17.0: the stop applies to `car_ready` OFF days only.** With
+  `car_ready` ON for the target day the check never stops the session (it resets
+  its tracker, notifies once and keeps charging — §4.2.3); on OFF days the stop is
+  terminal, consistent with battery mode's home-min stop.
 - **Fail-safe**: `get_home_current_soc()` returns the sentinel `100.0` on an
   unavailable SOC sensor / PV-only mode → the condition is False → no spurious stop.
 - **No new stop-reason** (same convention as §4.2): the descriptive reason is
@@ -304,6 +311,39 @@ AND home_soc            <= evsc_home_battery_min_soc     # battery at/below its 
   and a high `evsc_home_battery_min_soc`, an overnight drop below the floor can
   stop the session before the handoff window — this is still correct protection.
   Set the floor below the expected overnight drain to avoid it.
+
+#### 4.2.3 Car-ready guarantee (v2.17.0)
+
+Incident 2026-12-05 → 06: a car_ready=ON grid session was stopped terminally 50 s
+after start by §4.2.1 (discharge 5708 W, grid 0 W, home SOC 19 % ≤ 30 %) and the EV
+was left at ~43 % vs a 70 % target. Rule: when car_ready is ON for the **target
+day**, the EV MUST reach that day's target by `evsc_car_ready_time`, whatever time
+it was plugged in, and **`evsc_home_battery_min_soc` is irrelevant** (the battery
+may be drained to the inverter's own floor). car_ready OFF is unchanged.
+
+- **Home-battery minimum ignored**: battery pre-check starts battery mode (no skip,
+  no grid fallback); battery monitor Check 1 neither stops nor switches to grid;
+  grid monitor Check 1.5 never stops. One informational notification per session
+  (`mobile.night_charge_home_battery_override.message`, diagnostic
+  `night_charge_home_battery_override`).
+- **Window**: `_is_in_active_window`, `_is_in_active_window_for_handover` and
+  `_resolve_night_window_start` end the window at `max(sunrise, car-ready deadline)`
+  (`_extend_window_end_for_car_ready`), so a morning plug-in before the deadline
+  starts a session. car_ready OFF → sunrise.
+- **Grid-import protection**: `_handle_dynamic_amperage` never calls
+  `adjust_for_grid_import()` at the minimum amperage (it would stop the charger).
+- **Feasibility**: `_estimate_hours_to_target(amps)` = (target − SOC)% × battery
+  capacity / (amps × effective voltage × 0.9). Battery monitor: estimate at the
+  current (reduced) amperage > hours left → switch to grid mode
+  (`_escalate_to_grid_if_deadline_at_risk`); a failed switch completes
+  non-terminally (`STOP_REASON_GRID_FALLBACK_FAILED`, `terminal=False`). Once per
+  session, if the estimate at the night amperage > hours left: notification
+  `mobile.night_charge_deadline_at_risk.message` + diagnostic
+  `night_charge_deadline_at_risk` (never blocks charging).
+- A car_ready=ON session ends terminally only for: EV target reached, deadline
+  passed, unplugged / charge complete, measured-power blind spot, Stop Charging /
+  Forza Ricarica / Boost. Detection-only otherwise; the commanded-control contract
+  (§4.1) is unchanged.
 
 #### 4.2.2 Grid-availability stop (v2.6.0, issue #36)
 

@@ -224,6 +224,33 @@ class MobileNotificationService:
             priority="normal",
         )
 
+    async def send_night_charge_info_notification(self, message_key: str, **params) -> None:
+        """Send an informational Night Smart Charge notification (v2.17.0).
+
+        Same toggle, presence filter and tag as the other Night Charge
+        notifications; ``message_key`` is a localization key.
+        """
+        if not self._is_night_charge_enabled():
+            _LOGGER.debug("Night Charge notifications disabled, skipping info notification")
+            return
+
+        if not self._is_car_owner_home():
+            _LOGGER.debug("Car owner not home, skipping Night Charge info notification")
+            return
+
+        message = translate_runtime(self.hass, message_key, **params)
+
+        _LOGGER.info(
+            "Sending Night Charge info notification (%s) at %s",
+            message_key,
+            dt_util.now().strftime("%H:%M:%S"),
+        )
+        await self._send_notification(
+            message=message,
+            tag="evsc_night_charge",
+            priority="normal",
+        )
+
     async def send_boost_charge_started_notification(
         self,
         amperage: int,
