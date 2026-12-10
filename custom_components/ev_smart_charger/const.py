@@ -2,7 +2,7 @@
 
 # ========== INTEGRATION METADATA ==========
 DOMAIN = "ev_smart_charger"
-VERSION = "2.17.0"
+VERSION = "2.18.0"
 DEFAULT_NAME = "EV Smart Charger"
 FRONTEND_URL_BASE = "/api/ev_smart_charger/frontend"
 FRONTEND_CARD_FILENAME = "ev-smart-charger-dashboard.js"
@@ -287,6 +287,15 @@ LIVE_ACTIVITY_MODE_NIGHT_GRID = "night_grid"
 LIVE_ACTIVITY_MODE_SOLAR_SURPLUS = "solar_surplus"
 LIVE_ACTIVITY_MODE_FORCE_CHARGE = "force_charge"
 LIVE_ACTIVITY_MODE_CHARGING = "charging"
+
+# Accent colour (icon + progress bar) per charging mode.
+LIVE_ACTIVITY_COLOR_DEFAULT = "#34C759"  # green: solar surplus / normal
+LIVE_ACTIVITY_MODE_COLORS = {
+    LIVE_ACTIVITY_MODE_BOOST: "#FF3B30",  # red
+    LIVE_ACTIVITY_MODE_NIGHT_BATTERY: "#AF52DE",  # purple
+    LIVE_ACTIVITY_MODE_NIGHT_GRID: "#AF52DE",
+    LIVE_ACTIVITY_MODE_FORCE_CHARGE: "#FF9500",  # orange
+}
 
 # Persistent notification IDs (fixed → updated in place, never stacked)
 # v2.5.0 (issue #35): surfaced when Priority Balancer is disabled while home

@@ -4,6 +4,8 @@ from __future__ import annotations
 from datetime import timedelta
 from unittest.mock import AsyncMock, Mock
 
+import pytest
+
 from homeassistant.util import dt as dt_util
 
 from custom_components.ev_smart_charger.const import (
@@ -402,3 +404,32 @@ async def test_no_notify_services_never_marks_an_activity_open(hass) -> None:
 
     hass.services.async_call.assert_not_awaited()
     assert runtime_data.live_activity.active is False
+
+
+@pytest.mark.parametrize(
+    ("mode", "color"),
+    [
+        ("charging", "#34C759"),
+        ("solar_surplus", "#34C759"),
+        ("boost", "#FF3B30"),
+        ("night_battery", "#AF52DE"),
+        ("night_grid", "#AF52DE"),
+        ("force_charge", "#FF9500"),
+    ],
+)
+async def test_accent_color_follows_mode_on_translucent_card(
+    hass, mode: str, color: str
+) -> None:
+    """Bar and icon take the mode color; no tint hides the system material."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass)
+    _enable_live_activities(hass)
+
+    await _service(hass, _runtime_data()).send_ev_charging_live_activity(mode=mode)
+
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert data["progress_bar_color"] == color
+    assert data["notification_icon_color"] == color
+    assert data["color"] == color
+    assert "background_color" not in data
+    assert "text_color" not in data

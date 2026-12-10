@@ -165,6 +165,11 @@ monitors) and the normal-charging monitor (60 s) each build their own
 `MobileNotificationService`, and before v2.12.0 each throttled against its own
 clock.
 
+**Appearance.** Icon and progress bar take the mode color
+(`LIVE_ACTIVITY_MODE_COLORS`, default green). The payload deliberately omits
+`background_color` and `text_color`: the iOS app then applies a clear tint, so
+the Lock Screen's translucent material shows through.
+
 **Update policy — discrete state changes only.** The Companion App docs state
 that iOS throttles and silently drops frequent updates, and that repeated
 start/end cycles exhaust a separate push-to-start budget whose exhaustion is

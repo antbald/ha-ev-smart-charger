@@ -56,8 +56,11 @@ Most projects target one charger brand or assume a single-phase home. EV Smart C
 
 > **🆕 New in v2.6.0** — mass bug-fix & improvement release (issues #36–#42). Highlights: an optional **`grid_available` binary sensor** ([issue #36](https://github.com/antbald/ha-ev-smart-charger/issues/36)) stops Night Smart Charge grid mode during a **grid outage** so it doesn't drain the home battery on hybrid Battery First / UPS inverters (fail-safe: an unavailable sensor never triggers a false stop); a **customizable nighttime window** ([issue #42](https://github.com/antbald/ha-ev-smart-charger/issues/42)) via two opt-in offset numbers (start before sunset / end after sunrise); and a big **INFO log-noise reduction** ([issue #40](https://github.com/antbald/ha-ev-smart-charger/issues/40)) — idle ticks no longer flood the HA log. Also: valid day icons (#37), faster Generic-charger ramp-up (#38), a consistent Hybrid full-battery threshold (#39), and a cleaner telemetry log (#41). **All backward compatible** — the two features are opt-in.
 
+> **📱 v2.18.0** — the iOS **Live Activity** card now uses the system's translucent (Liquid Glass) material, and its icon and progress bar are colored by charging mode: green for solar surplus and normal charging, red for Boost, purple for Night Smart Charge, orange for Force Charge.
+
 > **🚗 New in v2.17.0** — **car-ready guarantee for Night Smart Charge**. A live incident (night 2026-12-05 → 06) left the EV at ~43 % instead of its 70 % target although *Car Ready* was ON: the grid-mode session started at 01:22:18 and was stopped terminally 50 s later by the v2.4.0 home-battery masking check (battery discharging 5708 W, grid 0 W, home SOC 19 % ≤ 30 % minimum) — the hybrid inverter ("battery first") was feeding the EV from the home battery. With **Car Ready ON** for the target day, `evsc_home_battery_min_soc` is now **ignored**: the session keeps charging (you get one notification when the home battery is drained below its minimum), grid-import protection never stops the charger, the night window stays open until `evsc_car_ready_time` (a plug-in at 08:00 with a 09:30 deadline still charges), the *target day* (flag + EV target) follows the car-ready deadline day instead of the calendar day (evening windows), and a deadline feasibility check escalates battery → grid and warns when the EV may not be ready. **Car Ready OFF behaviour is unchanged.** **STRONGLY RECOMMENDED for everyone using Car Ready.**
 >
+
 > **🔧 v2.16.3** — fixes for [#69](https://github.com/antbald/ha-ev-smart-charger/issues/69) and [#70](https://github.com/antbald/ha-ev-smart-charger/issues/70). **Hybrid Inverter Mode** now respects the *Solar Max Amperage* and *Off-Grid Max Amperage* ceilings (a running session above the cap is clamped immediately). **Night Smart Charge grid mode** no longer starts while the grid is absent, and after the grid returns it waits until `grid_available` has been ON for 3 minutes. **Live Activity** text (power, amperage, status) now refreshes on a slow 5-minute floor so the Lock Screen card no longer shows stale values.
 >
 > **v2.16.1** — no code changes; re-released after the validation workflows passed.
@@ -1372,6 +1375,17 @@ It starts or updates automatically when the EV is drawing current, including:
 - manual/normal charging detected by the shared charging-state SSOT
 
 The activity shows SOC progress, charging speed (`kW` when a charging-power sensor is mapped, otherwise amperage), today's EV target, and the wallbox status when it is not plainly charging. All copy is localized (EN / IT / NL). Tapping it opens `/ev-smart-charger`.
+
+The icon and progress bar are colored by charging mode:
+
+| Mode | Color |
+|---|---|
+| Solar Surplus / normal charging | Green |
+| Boost Charge | Red |
+| Night Smart Charge (battery or grid) | Purple |
+| Force Charge | Orange |
+
+On iOS the Lock Screen card uses the system's translucent (Liquid Glass) material, and the text follows it. The Dynamic Island keeps its standard dark style.
 
 #### Update policy (v2.12.0)
 

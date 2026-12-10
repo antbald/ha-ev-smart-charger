@@ -74,6 +74,8 @@ Controleert op het ingestelde tijdstip de zonneverwachting voor de volgende dag 
 
 Car Ready-flags per weekdag bepalen of de auto de volgende ochtend echt klaar moet zijn.
 
+Sinds v2.18.0 gebruikt de iOS Live Activity het doorschijnende systeemmateriaal (Liquid Glass) en krijgen pictogram en voortgangsbalk de kleur van de laadmodus: groen (zonne-overschot/normaal), rood (Boost), paars (Night Smart Charge), oranje (geforceerd laden).
+
 Sinds v2.17.0 geldt de car-ready-garantie: met Car Ready AAN voor de doeldag (de dag van de car-ready-deadline) wordt het minimum van de thuisbatterij genegeerd en blijft het laden doorgaan (met één informatieve melding), blijft het nachtvenster open tot de car-ready-tijd, volgen Car Ready-vlag en EV-doel de doeldag in plaats van de kalenderdag, stopt de netafnamebeveiliging de lader nooit en schakelt de sessie van batterij naar net (of waarschuwt) als de deadline in gevaar is. Met Car Ready UIT verandert er niets. Sinds v2.16.3 start Grid-modus niet zolang het net ontbreekt en wacht het na terugkeer 3 minuten stabiel net; Hybrid-modus respecteert de maximale ampèrage-limieten. Sinds v2.15.0 beëindigt een korte netuitval de nacht niet meer: in Grid-modus pauzeert het laden en het hervat zodra het net 3 minuten stabiel is.
 
 ### Boost Charge

@@ -13,11 +13,13 @@ from ..const import (
     HELPER_CACHED_EV_SOC_SUFFIX,
     HELPER_LIVE_ACTIVITIES_ENABLED_SUFFIX,
     HELPER_TODAY_EV_TARGET_SUFFIX,
+    LIVE_ACTIVITY_COLOR_DEFAULT,
     LIVE_ACTIVITY_MIN_TRANSITION_SECONDS,
     LIVE_ACTIVITY_MIN_DISPLAY_REFRESH_SECONDS,
     LIVE_ACTIVITY_MIN_UPDATE_SECONDS,
     LIVE_ACTIVITY_MODE_BOOST,
     LIVE_ACTIVITY_MODE_CHARGING,
+    LIVE_ACTIVITY_MODE_COLORS,
     LIVE_ACTIVITY_RESTART_COOLDOWN_SECONDS,
     LIVE_ACTIVITY_SOC_STEP_PERCENT,
 )
@@ -412,6 +414,10 @@ class MobileNotificationService:
         ):
             return
 
+        color = LIVE_ACTIVITY_MODE_COLORS.get(mode, LIVE_ACTIVITY_COLOR_DEFAULT)
+        # No background_color / text_color on purpose: the iOS app then uses a
+        # clear tint, so the Lock Screen's translucent (Liquid Glass) material
+        # shows through and the text adapts to it.
         extra_data = {
             "live_update": True,
             "critical_text": snapshot["critical_text"],
@@ -419,11 +425,9 @@ class MobileNotificationService:
             "progress_max": 100,
             "progress_bar_direction": "increasing",
             "notification_icon": "mdi:ev-station",
-            "notification_icon_color": "#4CAF50",
-            "color": "#4CAF50",
-            "progress_bar_color": "#4CAF50",
-            "background_color": "#101820",
-            "text_color": "#FFFFFF",
+            "notification_icon_color": color,
+            "color": color,
+            "progress_bar_color": color,
             "url": "/ev-smart-charger",
             # Never re-alert for a card the user is already looking at.
             "alert_once": True,

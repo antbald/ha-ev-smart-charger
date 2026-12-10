@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a **Home Assistant custom integration** for intelligent EV charging control. It manages EV charger automation based on solar production, time of day, battery levels, grid import protection, and intelligent priority balancing between EV and home battery charging.
 
 **Domain:** `ev_smart_charger`
-**Current Version:** 2.17.0
+**Current Version:** 2.18.0
 **Installation:** HACS custom repository or manual installation to `custom_components/ev_smart_charger`
 
 ## Development Commands
@@ -761,6 +761,23 @@ async def _set_amperage(self, target_amperage: int):
 - **Sensor Unavailability:** When amperage sensor returns None/unavailable (e.g., charger offline), `get_int(entity, default=None)` returns None without warnings (v1.3.7+). The system maintains current state until sensor becomes available again.
 
 ## Version History
+
+### v2.18.0 (2026-12-10)
+**Live Activity: translucent iOS card + accent colour per charging mode**
+
+The payload no longer sends `background_color` / `text_color`: the iOS Companion
+App then applies a clear tint, so the Lock Screen's translucent (Liquid Glass)
+material shows through and the text adapts. The Dynamic Island keeps its system
+style. Icon and progress bar take `LIVE_ACTIVITY_MODE_COLORS`: green (solar
+surplus / normal), red (Boost), purple (Night Charge), orange (Force Charge).
+A mode change is already in the push trigger set, so the colour follows it.
+
+**Files**: `const.py`, `utils/mobile_notification_service.py`, `manifest.json`,
+docs; tests: `tests/test_live_activity_notifications.py` (+6).
+`VERSION = "2.18.0"`. No entity / config-flow change (78 / 63). Full suite
+green: **454 passed / 0 failed**.
+
+---
 
 ### v2.17.0 (2026-12-06)
 **FIX: Car-ready guarantee for Night Smart Charge — home-battery minimum ignored when car_ready is ON, target day, window to the deadline, no stop on grid import, deadline feasibility**

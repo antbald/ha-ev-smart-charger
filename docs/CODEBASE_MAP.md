@@ -75,7 +75,7 @@ Makefile
 | `custom_components/ev_smart_charger/utils/time_parsing_service.py` | Parsing helper for time values |
 | `custom_components/ev_smart_charger/utils/logging_helper.py` | Shared logging setup |
 | `custom_components/ev_smart_charger/utils/notification_service.py` | Persistent notifications |
-| `custom_components/ev_smart_charger/utils/mobile_notification_service.py` | Mobile-app notifications and EV charging Live Activity payloads; v2.17.0: `send_night_charge_info_notification(message_key, **params)` (home-battery override / deadline-at-risk); v2.12.0 update policy (mode/target/5%-SOC trigger set, display-only power/amperage/status) throttled against the shared `runtime.LiveActivityState` |
+| `custom_components/ev_smart_charger/utils/mobile_notification_service.py` | Mobile-app notifications and EV charging Live Activity payloads; v2.18.0: accent colour per mode, no background tint; v2.17.0: `send_night_charge_info_notification(message_key, **params)` (home-battery override / deadline-at-risk); v2.12.0 update policy (mode/target/5%-SOC trigger set, display-only power/amperage/status) throttled against the shared `runtime.LiveActivityState` |
 
 Removed from active architecture:
 
