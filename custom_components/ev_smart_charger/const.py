@@ -2,7 +2,7 @@
 
 # ========== INTEGRATION METADATA ==========
 DOMAIN = "ev_smart_charger"
-VERSION = "2.18.0"
+VERSION = "2.18.1"
 DEFAULT_NAME = "EV Smart Charger"
 FRONTEND_URL_BASE = "/api/ev_smart_charger/frontend"
 FRONTEND_CARD_FILENAME = "ev-smart-charger-dashboard.js"
@@ -78,6 +78,10 @@ CHARGING_POWER_DRAWING_FLOOR_W = 200
 # naive ``power > floor`` would oscillate against the rate-limited command loop.
 # Within this many seconds of a start/stop command, the command wins.
 CHARGING_POWER_GRACE_SECONDS = 15
+# v2.18.1 (issue #77): longer low-draw debounce while the status reads
+# 'charger_wait'. That status is also transitional (the stop -> set -> start
+# amperage decrease), so it gets more time — but it never exempts a session.
+CHARGING_POWER_WAIT_GRACE_SECONDS = 30
 # v2.14.0 (issue #65): a button-controlled charger has no on/off state to read
 # back. For this long after a press the commanded state is trusted; afterwards
 # the measured charging state (power sensor, else status sensor) wins.

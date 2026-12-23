@@ -67,6 +67,11 @@ from .const import (
     CHARGER_MODEL_GENERIC,
     CHARGER_STATUS_END,
     CHARGER_STATUS_FREE,
+    CHARGER_STATUS_WAIT,
+    CHARGING_POWER_DRAWING_FLOOR_W,
+    CHARGING_POWER_GRACE_SECONDS,
+    CHARGING_POWER_WAIT_GRACE_SECONDS,
+    NIGHT_GRID_DRAW_START_GRACE_SECONDS,
     CONF_CAR_OWNER,
     CONF_EV_CHARGER_STATUS,
     CONF_GRID_IMPORT,
@@ -204,6 +209,9 @@ class HybridInverterMode:
 
         # RIDING_EDGE tracking
         self._headroom_ok_since: datetime | None = None
+        # v2.18.1 (issue #77): EV draw evidence, from the charging-power sensor.
+        self._probe_draw_seen: bool = False
+        self._no_draw_since: datetime | None = None
         self._riding_edge_entered_at: datetime | None = None
         self._current_target_amps: int = 0
         # issue #38: self-tuning step-up for Generic chargers. Generic uses 1A
@@ -441,7 +449,16 @@ class HybridInverterMode:
         status = get_state(self.hass, self._charger_status)
         if status in (CHARGER_STATUS_FREE, CHARGER_STATUS_END):
             return False
-        if not charger_is_on and status in (None, "unavailable", "unknown"):
+        # v2.18.1 (issue #77): with no status sensor mapped, a charging-power
+        # sensor is enough — the probe itself verifies the EV is drawing.
+        power_only = not self._charger_status and bool(
+            self._power_model.charging_power_entities()
+        )
+        if (
+            not charger_is_on
+            and not power_only
+            and status in (None, "unavailable", "unknown")
+        ):
             return False
 
         # Priority Balancer must not say HOME. EV_FREE override is allowed only
@@ -709,6 +726,8 @@ class HybridInverterMode:
 
         self._current_target_amps = HYBRID_PROBE_AMPERAGE
         self._probe_started_at = now
+        self._probe_draw_seen = False
+        self._no_draw_since = None
         self._import_violation_since = None
         self._battery_violation_since = None  # v2.1.0 (issue #29)
         self._headroom_ok_since = None
@@ -741,6 +760,7 @@ class HybridInverterMode:
             f"{current_amps}A (surplus pinned to EV load — curtailment)"
         )
         self._current_target_amps = current_amps
+        self._no_draw_since = None
         self._import_violation_since = None
         self._battery_violation_since = None
         self._headroom_ok_since = None
@@ -773,6 +793,11 @@ class HybridInverterMode:
         if self._probe_started_at is None:
             self._probe_started_at = now
         elapsed = (now - self._probe_started_at).total_seconds()
+
+        # v2.18.1 (issue #77): None = no readable charging-power sensor.
+        ev_power = self._power_model.read_charging_power(self.hass)
+        if ev_power is not None and ev_power > CHARGING_POWER_DRAWING_FLOOR_W:
+            self._probe_draw_seen = True
 
         # Phase A: transient grace — ignore grid_import while inverter ramps
         if elapsed < HYBRID_TRANSIENT_GRACE_SECONDS:
@@ -847,6 +872,21 @@ class HybridInverterMode:
                     now, reason="battery masking at probe completion"
                 )
                 return
+            # v2.18.1 (issue #77): with no EV load, "no import" is trivially true.
+            # An empty wallbox must not prove PV headroom. A slow EV gets up to
+            # the ramp grace to start drawing before the probe fails.
+            if ev_power is not None and not self._probe_draw_seen:
+                if elapsed < NIGHT_GRID_DRAW_START_GRACE_SECONDS:
+                    await self._publish_diagnostic(
+                        reason=f"PROBING {elapsed:.0f}s: waiting for the EV to draw"
+                    )
+                    return
+                self.logger.warning(
+                    f"PROBING FAIL: EV drew {ev_power:.0f}W — no car charging, "
+                    "PV headroom not confirmed"
+                )
+                await self._fail_probe(now, reason="no EV draw")
+                return
             self.logger.success(
                 f"PROBING SUCCESS: probe completed without sustained import — "
                 f"transitioning to RIDING_EDGE"
@@ -854,6 +894,7 @@ class HybridInverterMode:
             self._headroom_ok_since = None
             self._import_violation_since = None
             self._battery_violation_since = None  # v2.1.0 (issue #29)
+            self._no_draw_since = None
             self._riding_edge_entered_at = now
             await self._transition(HYBRID_STATE_RIDING_EDGE, reason="probe succeeded")
         else:
@@ -894,6 +935,33 @@ class HybridInverterMode:
             )
             await self._graceful_exit(now, reason="charger amperage = 0 in RIDING_EDGE")
             return
+
+        # v2.18.1 (issue #77): no EV load → nothing to ride. Hold while the low
+        # reading is debounced, then fail so the cooldown escalation applies.
+        # Runs before the failure-window reset: 0 W is not a success.
+        ev_power = self._power_model.read_charging_power(self.hass)
+        if ev_power is not None and ev_power <= CHARGING_POWER_DRAWING_FLOOR_W:
+            self._headroom_ok_since = None
+            if self._no_draw_since is None:
+                self._no_draw_since = now
+            no_draw_elapsed = (now - self._no_draw_since).total_seconds()
+            required = (
+                CHARGING_POWER_WAIT_GRACE_SECONDS
+                if get_state(self.hass, self._charger_status) == CHARGER_STATUS_WAIT
+                else CHARGING_POWER_GRACE_SECONDS
+            )
+            if no_draw_elapsed >= required:
+                self.logger.warning(
+                    f"RIDING_EDGE FAIL: EV drawing {ev_power:.0f}W for "
+                    f"{no_draw_elapsed:.0f}s — no car charging"
+                )
+                await self._fail_probe(now, reason="no EV draw")
+                return
+            await self._publish_diagnostic(
+                reason=f"RIDING_EDGE @ {current_amps}A (no EV draw {no_draw_elapsed:.0f}s)"
+            )
+            return
+        self._no_draw_since = None
 
         # Sustained successful riding → reset failure window (the system is working)
         if (

@@ -169,6 +169,9 @@ class SolarSurplusAutomation:
         self._battery_support_active = False  # Flag for home battery support mode
         self._surplus_stable_since = None  # Timestamp when surplus became stable (for hysteresis)
         self._deadband_start_time = None  # Timestamp when dead band first detected (opportunistic start)
+        # v2.18.1 (issue #78): a charger regulated by Solar Surplus was running at
+        # the last daytime tick and still needs its sunset handover / safe stop.
+        self._sunset_transition_pending = False
         self._waiting_for_surplus_decrease = False  # Flag for surplus drop delay in EV_FREE mode
         self._surplus_decrease_start_time = None  # Timestamp when surplus drop started
 
@@ -200,6 +203,14 @@ class SolarSurplusAutomation:
         if self._coordinator is None:
             return True
         return self._coordinator.is_automation_active(self._automation_name)
+
+    def _manages_running_charger(self) -> bool:
+        """True when no other automation owns the charger (v2.18.1, issue #78).
+
+        Covers a session Solar Surplus is regulating without formal ownership,
+        e.g. one that survived a Home Assistant restart.
+        """
+        return self._has_control() or self._coordinator.get_active_automation() is None
 
     async def _maybe_warn_balancer_disabled(self) -> None:
         """Surface the silent Priority-Balancer-disabled degradation (issue #35).
@@ -966,6 +977,7 @@ class SolarSurplusAutomation:
         if self._astral_service.is_nighttime(now, sunset_offset, sunrise_offset):
             await self._handle_nighttime_transition(now, current_profile)
             return
+        self._sunset_transition_pending = False
 
         # === 4. Check Night Smart Charge ===
         if self._night_smart_charge and self._night_smart_charge.is_active():
@@ -1080,6 +1092,11 @@ class SolarSurplusAutomation:
         else:
             self.logger.info("No charger status sensor - proceeding (status optional)")
         charger_is_on = await self.charger_controller.is_charging()
+        # v2.18.1 (issue #78): a charger regulated here at the last daytime tick
+        # is the one the sunset transition must hand over or stop.
+        self._sunset_transition_pending = (
+            charger_is_on and self._manages_running_charger()
+        )
 
         # === 8. Priority Balancer Decision ===
         priority = None
@@ -1664,6 +1681,7 @@ class SolarSurplusAutomation:
         nighttime_debug = self._build_nighttime_debug_attributes(now)
 
         if not charger_is_on:
+            self._sunset_transition_pending = False
             if self._has_control():
                 self._release_control("Nighttime with charger off")
                 self._handle_control_loss("Nighttime with charger off")
@@ -1693,6 +1711,45 @@ class SolarSurplusAutomation:
             )
             return
 
+        # v2.18.1 (issue #78): the transition is only for a charger Solar Surplus
+        # was running at sunset. A Night Smart Charge session, or a charger the
+        # user started, is not ours: this used to request a handover (or send a
+        # stop) every minute for the whole night.
+        if self._night_smart_charge and self._night_smart_charge.is_active():
+            self._sunset_transition_pending = False
+            if self._has_control():
+                self._release_control("Night Smart Charge active")
+                self._handle_control_loss("Night Smart Charge active")
+            self.logger.debug("Nighttime - Night Smart Charge owns the charger, skipping")
+            await self._update_diagnostic_sensor(
+                "SKIPPED: Night Smart Charge Active",
+                {
+                    "night_mode": self._night_smart_charge.get_active_mode(),
+                    "last_check": dt_util.now().isoformat(),
+                },
+            )
+            return
+
+        if not self._has_control() and not (
+            self._sunset_transition_pending and self._manages_running_charger()
+        ):
+            self.logger.debug(
+                "Nighttime with charger ON but not owned by Solar Surplus - leaving it alone"
+            )
+            await self._update_diagnostic_sensor(
+                "SKIPPED: Nighttime (charger not owned)",
+                {
+                    "reason": "Charger was not started by Solar Surplus",
+                    "last_check": dt_util.now().isoformat(),
+                    **nighttime_debug,
+                },
+            )
+            return
+
+        # Stays pending until the charger reads OFF or the handover is accepted,
+        # so a failed stop is retried on the next tick.
+        self._sunset_transition_pending = True
+
         self.logger.warning(
             f"Sunset transition detected at {now.strftime('%H:%M:%S')} with charger ON in Solar Surplus"
         )
@@ -1720,6 +1777,7 @@ class SolarSurplusAutomation:
             self.logger.warning("Sunset transition - Night Smart Charge handover API unavailable")
 
         if handover_accepted:
+            self._sunset_transition_pending = False
             self._release_control("Night Smart Charge accepted sunset handover")
             self._handle_control_loss("Night Smart Charge accepted sunset handover")
             self.logger.success("Sunset transition - Handover accepted by Night Smart Charge")

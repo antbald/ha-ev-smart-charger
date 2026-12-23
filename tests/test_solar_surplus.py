@@ -341,6 +341,7 @@ async def test_nighttime_sunset_transition_handover_accepted(hass, automation):
     automation.priority_balancer.is_ev_target_reached = AsyncMock(return_value=False)
 
     automation._night_smart_charge = MagicMock()
+    automation._night_smart_charge.is_active.return_value = False
     automation._night_smart_charge.async_try_handover_from_solar_surplus = AsyncMock(return_value=True)
 
     await automation._async_periodic_check()
@@ -362,6 +363,7 @@ async def test_nighttime_sunset_transition_handover_rejected_stops_charger(hass,
     automation.priority_balancer.is_ev_target_reached = AsyncMock(return_value=False)
 
     automation._night_smart_charge = MagicMock()
+    automation._night_smart_charge.is_active.return_value = False
     automation._night_smart_charge.async_try_handover_from_solar_surplus = AsyncMock(return_value=False)
 
     await automation._async_periodic_check()
@@ -461,6 +463,7 @@ async def test_sunset_transition_logs_stale_soc_but_continues_by_policy(hass, au
     automation.priority_balancer.get_ev_current_soc = AsyncMock(return_value=55)
     automation.priority_balancer.get_ev_target_for_today = MagicMock(return_value=80)
     automation._night_smart_charge = MagicMock()
+    automation._night_smart_charge.is_active.return_value = False
     automation._night_smart_charge.async_try_handover_from_solar_surplus = AsyncMock(return_value=True)
     caplog.set_level("WARNING")
 

@@ -24,6 +24,7 @@ from .const import (
     CHARGER_STATUS_WAIT,
     CHARGING_POWER_DRAWING_FLOOR_W,
     CHARGING_POWER_GRACE_SECONDS,
+    CHARGING_POWER_WAIT_GRACE_SECONDS,
     NIGHT_GRID_DRAW_START_GRACE_SECONDS,
     GRID_RESTORE_STABLE_SECONDS,
     NIGHT_CHARGE_MODE_BATTERY,
@@ -179,6 +180,10 @@ class NightSmartCharge:
         # v2.2.0: grid session start, for the startup ramp grace (an EV can take
         # tens of seconds to begin drawing after the wallbox says 'charging').
         self._grid_session_start = None
+        # v2.18.1 (issue #77): both fields above now serve battery mode too.
+        # True once the running session has drawn real power: only then does an
+        # amperage decrease earn a new ramp grace (an empty wallbox never does).
+        self._session_has_drawn = False
         # v2.4.0 (issue #33): debounce for the grid-mode home-battery masking
         # stop. On hybrid 'Battery First' inverters the EV charge silently drains
         # the home battery (grid_import ~ 0) instead of the grid; this tracker
@@ -1669,6 +1674,10 @@ class NightSmartCharge:
             # and stamp the session start for the handoff hard-cap anchor.
             self._pv_handoff_tracker.reset()
             self._night_session_start = dt_util.now()
+            # v2.18.1 (issue #77): fresh low-draw debounce + startup ramp grace.
+            self._grid_drawing_low_since = None
+            self._grid_session_start = dt_util.now()
+            self._session_has_drawn = False
 
             # Start continuous battery monitoring (every 15 seconds for faster protection)
             if self._battery_monitor_unsub:
@@ -1789,6 +1798,13 @@ class NightSmartCharge:
             await self._complete_night_charge(STOP_REASON_EV_TARGET, terminal=True)
             return
 
+        # Check 2.2 (v2.18.1, issue #77): the car must really be drawing. No-op
+        # without a readable charging-power sensor.
+        if await self._end_session_if_not_drawing(
+            current_time, self._read_charging_power()
+        ):
+            return
+
         self.logger.info(f"   {self.logger.ACTION} EV below target ({ev_soc}% < {ev_target}%) - continuing charge")
         await self._mobile_notifier.send_ev_charging_live_activity(
             mode=LIVE_ACTIVITY_MODE_NIGHT_BATTERY,
@@ -1809,6 +1825,75 @@ class NightSmartCharge:
 
         self.logger.info("Monitoring will continue...")
         self.logger.separator()
+
+    def _read_charging_power(self) -> float | None:
+        """Measured EV charging power (W), None when unmapped or unreadable."""
+        power_model = self._runtime_data.power_model if self._runtime_data else None
+        return power_model.read_charging_power(self.hass) if power_model else None
+
+    async def _end_session_not_charging(self, reason: str) -> None:
+        """Stop the charger and complete the session: the car is not charging.
+
+        v2.18.1: the charger is switched off explicitly. It used to be left ON,
+        relying on Solar Surplus's per-minute night "safe stop", which no longer
+        touches a charger it does not own (issue #78). A failed stop keeps the
+        session, so the next monitor tick retries.
+        """
+        self.logger.warning(f"{self.logger.STOP} {reason} - ending session")
+        if await self._stop_charger_with_control(reason):
+            self._grid_drawing_low_since = None
+            await self._complete_night_charge(STOP_REASON_CHARGER_NOT_CHARGING, terminal=True)
+
+    async def _end_session_if_not_drawing(
+        self, current_time: datetime, measured: float | None
+    ) -> bool:
+        """End the session when measured power stays below the floor (issue #77).
+
+        Shared by the grid and battery monitors. Power is authoritative: no
+        status exempts the session, 'charger_wait' only gets a longer debounce.
+        Suppressed during the startup ramp grace, so an EV that has not begun
+        drawing yet is not killed. Returns True when the tick must end.
+        """
+        if measured is None:
+            # No evidence: drop the clock so a stale timestamp cannot fire the
+            # instant the sensor recovers.
+            self._grid_drawing_low_since = None
+            return False
+        if measured > CHARGING_POWER_DRAWING_FLOOR_W:
+            self._session_has_drawn = True
+            self._grid_drawing_low_since = None
+            return False
+        if (
+            self._grid_session_start is not None
+            and (current_time - self._grid_session_start).total_seconds()
+            < NIGHT_GRID_DRAW_START_GRACE_SECONDS
+        ):
+            self._grid_drawing_low_since = None
+            return False
+
+        status = (
+            state_helper.get_state(self.hass, self._charger_status)
+            if self._charger_status
+            else None
+        )
+        required = (
+            CHARGING_POWER_WAIT_GRACE_SECONDS
+            if status == CHARGER_STATUS_WAIT
+            else CHARGING_POWER_GRACE_SECONDS
+        )
+        if self._grid_drawing_low_since is None:
+            self._grid_drawing_low_since = current_time
+        elapsed = (current_time - self._grid_drawing_low_since).total_seconds()
+        if elapsed >= required:
+            await self._end_session_not_charging(
+                f"Charger drawing {measured:.0f}W (below floor) for {elapsed:.0f}s, "
+                f"status '{status}'"
+            )
+            return True
+        self.logger.info(
+            f"Low draw {measured:.0f}W for {elapsed:.0f}s (need {required}s) - waiting"
+        )
+        return False
 
     async def _notify_home_battery_override(self, home_soc: float, home_min: float) -> None:
         """Once per session: car_ready keeps charging below the home battery minimum (v2.17.0)."""
@@ -2214,99 +2299,38 @@ class NightSmartCharge:
                     self._grid_battery_masking_tracker.reset()
 
         # Check 2: Validate the charger is still actually charging.
-        # v2.2.0 has TWO independent stop reasons:
-        #   (a) Lifecycle stop — an explicit not-charging status (free/end/
-        #       unknown) ends the session immediately, as in v2.1.x.
-        #   (b) Blind-spot stop — the wallbox insists 'charger_charging' (or has
-        #       no status sensor) but measured power stays below the floor → the
-        #       car is not really drawing (BMS full, EV paused). Requires the low
-        #       reading SUSTAINED for CHARGING_POWER_GRACE_SECONDS so the
-        #       controller's stop/set/start decrease ('charger_wait') and
-        #       transient dips never false-stop.
-        # With no power sensor mapped, only the legacy status check runs
-        # (byte-for-byte v2.1.x), including its stop on 'charger_wait'.
-        charger_status = state_helper.get_state(self.hass, self._charger_status)
-        power_model = self._runtime_data.power_model if self._runtime_data else None
-        measured = power_model.read_charging_power(self.hass) if power_model else None
-
-        if measured is None:
-            # Legacy path: status is the only signal. Clear the low-draw debounce
-            # clock so a stale timestamp from before a power-sensor outage can't
-            # fire a premature stop the instant the sensor recovers (the debounce
-            # restarts fresh on recovery).
-            #
-            # v2.9.0: TOLERANT BLOCKLIST instead of the old `!= charger_charging`
-            # allowlist. Non-Tuya wallboxes report brand-specific charging
-            # strings (e.g. "charging", "Charging") that the allowlist judged as
-            # "not charging", terminally killing the session 15 s after start.
-            # Stop only on an EXPLICIT not-charging value: the Tuya lifecycle
-            # statuses (free/end/wait — wait kept for v2.1.x parity: with no
-            # power sensor there is no other signal that charging resumed) or an
-            # unavailable sensor (fail-safe: status is the only signal here).
-            self._grid_drawing_low_since = None
-            if (
-                not charger_status
-                or charger_status in ("unknown", "unavailable")
-                or charger_status == CHARGER_STATUS_WAIT
-                or is_disconnected_status(charger_status)
-                or is_charge_complete_status(charger_status)
-            ):
-                self.logger.warning(f"Charger no longer charging (status: {charger_status}) - ending grid mode")
-                await self._complete_night_charge(STOP_REASON_CHARGER_NOT_CHARGING, terminal=True)
-                return
-        else:
-            # (a) Lifecycle stop on an explicit not-charging status.
-            #
-            # v2.9.0: TOLERANT BLOCKLIST (matching power_model.is_charging and
-            # the frontend) instead of the old (CHARGING, WAIT) allowlist — a
-            # brand string like "charging" must never end the session. Only the
-            # explicit end-of-life statuses stop it; anything else (brand
-            # strings, None, unknown/unavailable, 'charger_wait' transitional
-            # decrease) falls through to the measured-power draw check below,
-            # which is the authoritative signal on this path. v2.9.1: the
-            # explicit statuses are matched through the brand-vocabulary
-            # classifiers ('available' ≙ free, 'charged' ≙ end, …).
-            if is_disconnected_status(charger_status) or is_charge_complete_status(
-                charger_status
-            ):
-                self.logger.warning(f"Charger no longer charging (status: {charger_status}) - ending grid mode")
-                self._grid_drawing_low_since = None
-                await self._complete_night_charge(STOP_REASON_CHARGER_NOT_CHARGING, terminal=True)
-                return
-
-            # (b) Blind-spot / draw check. Never debounce on 'charger_wait'
-            # (transitional, self-resolves in < grace). Also suppress during the
-            # startup ramp window — a freshly-started session whose EV has not yet
-            # begun drawing must not be killed before the car can ramp up.
-            in_start_grace = (
-                self._grid_session_start is not None
-                and (current_time - self._grid_session_start).total_seconds()
-                < NIGHT_GRID_DRAW_START_GRACE_SECONDS
+        #   (a) Lifecycle stop — an explicit unplugged / charge-complete status
+        #       ends the session immediately.
+        #   (b) Draw check — measured power below the floor, sustained, ends it
+        #       in ANY status (v2.18.1, issue #77: 'charger_wait' used to be
+        #       exempt, so an empty wallbox reporting it ran until the deadline).
+        # Without a readable power sensor the status is the only signal, and
+        # 'charger_wait' or an unavailable status also stop (v2.1.x). Statuses
+        # are matched as a tolerant blocklist (v2.9.0): brand strings such as
+        # "charging" never end a session. With no status sensor mapped there is
+        # nothing to judge, so it never stops the session (v2.18.1).
+        charger_status = (
+            state_helper.get_state(self.hass, self._charger_status)
+            if self._charger_status
+            else None
+        )
+        measured = self._read_charging_power()
+        not_charging = is_disconnected_status(charger_status) or is_charge_complete_status(
+            charger_status
+        )
+        if measured is None and self._charger_status:
+            not_charging = (
+                not_charging
+                or not charger_status
+                or charger_status in ("unknown", "unavailable", CHARGER_STATUS_WAIT)
             )
-            if (
-                measured <= CHARGING_POWER_DRAWING_FLOOR_W
-                and charger_status != CHARGER_STATUS_WAIT
-                and not in_start_grace
-            ):
-                if self._grid_drawing_low_since is None:
-                    self._grid_drawing_low_since = current_time
-                elapsed = (current_time - self._grid_drawing_low_since).total_seconds()
-                if elapsed >= CHARGING_POWER_GRACE_SECONDS:
-                    self.logger.warning(
-                        f"Charger drawing {measured:.0f}W (< floor) for {elapsed:.0f}s, "
-                        f"status '{charger_status}' - ending grid mode"
-                    )
-                    await self._complete_night_charge(
-                        STOP_REASON_CHARGER_NOT_CHARGING, terminal=True
-                    )
-                    return
-                self.logger.info(
-                    f"Low draw {measured:.0f}W for {elapsed:.0f}s "
-                    f"(need {CHARGING_POWER_GRACE_SECONDS}s) - waiting"
-                )
-            else:
-                # Really drawing, or transitional 'wait' → reset the debounce clock.
-                self._grid_drawing_low_since = None
+        if not_charging:
+            await self._end_session_not_charging(
+                f"Charger no longer charging (status: {charger_status})"
+            )
+            return
+        if await self._end_session_if_not_drawing(current_time, measured):
+            return
 
         self.logger.info("Monitoring will continue...")
         self.logger.separator()
@@ -2431,6 +2455,7 @@ class NightSmartCharge:
             # stamp the session start for the startup ramp grace.
             self._grid_drawing_low_since = None
             self._grid_session_start = dt_util.now()
+            self._session_has_drawn = False
             # v2.4.0 (issue #33): fresh session → clear the home-battery masking
             # debounce so a leftover _stable_since can't fire on the first tick.
             self._grid_battery_masking_tracker.reset()
@@ -2576,6 +2601,11 @@ class NightSmartCharge:
 
             if result and result.success:
                 self.logger.success(f"Amperage reduced: {current_amps}A → {result.amperage}A")
+                # v2.18.1: the decrease may stop and restart the charger; give a
+                # car that was charging a new ramp grace.
+                self._grid_drawing_low_since = None
+                if self._session_has_drawn:
+                    self._grid_session_start = dt_util.now()
                 self._grid_import_trigger_time = None  # Reset for next detection
                 self._recovery_tracker.reset()  # Reset recovery tracker
             elif result is not None:

@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a **Home Assistant custom integration** for intelligent EV charging control. It manages EV charger automation based on solar production, time of day, battery levels, grid import protection, and intelligent priority balancing between EV and home battery charging.
 
 **Domain:** `ev_smart_charger`
-**Current Version:** 2.18.0
+**Current Version:** 2.18.1
 **Installation:** HACS custom repository or manual installation to `custom_components/ev_smart_charger`
 
 ## Development Commands
@@ -761,6 +761,45 @@ async def _set_amperage(self, target_amperage: int):
 - **Sensor Unavailability:** When amperage sensor returns None/unavailable (e.g., charger offline), `get_int(entity, default=None)` returns None without warnings (v1.3.7+). The system maintains current state until sensor becomes available again.
 
 ## Version History
+
+### v2.18.1 (2026-12-23)
+**FIX: sessions on an empty wallbox (#77) and sunset handover repeated all night (#78)**
+
+**#77 — `charger_wait` bypassed the draw check.** The grid monitor never debounced
+low power while the status read `charger_wait`, and battery mode had no draw check,
+so a wallbox reporting `wait` with no car held a 0 W session until the deadline.
+`NightSmartCharge._end_session_if_not_drawing()` is now shared by both monitors:
+measured power <= `CHARGING_POWER_DRAWING_FLOOR_W` for `CHARGING_POWER_GRACE_SECONDS`
+(15 s; `CHARGING_POWER_WAIT_GRACE_SECONDS` = 30 s in `charger_wait`), after the 90 s
+start grace, ends the session (terminal) in ANY status. In battery mode an amperage
+decrease renews the start grace only if the session has already drawn power. With no
+status sensor mapped, the grid monitor no longer stops on a missing status.
+`_end_session_not_charging()` switches the charger OFF before completing (it used to
+be left ON); a failed stop keeps the session and retries at the next tick.
+
+**Hybrid Mode (#77).** With a charging-power sensor, a probe succeeds only if the EV
+drew power (it may extend to 90 s for a slow EV), otherwise it fails with `no EV draw`;
+sustained 0 W in RIDING_EDGE fails too, before the failure-window reset. Hybrid can
+now probe with a power sensor and no status sensor. No power sensor: unchanged.
+
+**#78 — transition ran for chargers Solar Surplus did not own.**
+`_handle_nighttime_transition()` returns early while Night Charge is active, and only
+acts when Solar Surplus owns the charger or was regulating it at the last daytime tick
+(`_sunset_transition_pending`, covers a session that survived a HA restart). The flag
+clears when the charger reads OFF or the handover is accepted, so a failed stop is
+retried. A charger started at night by the user is left alone.
+
+**Known consequence**: the no-draw stop latches `completed_today`. On a wallbox that
+reports the same status with and without a car, a car plugged in (or starting its own
+delayed charge) after that stop is not charged by Night Charge that night, car_ready
+ON included.
+
+**Files**: `night_smart_charge.py`, `hybrid_inverter_mode.py`, `solar_surplus.py`,
+`const.py`, `manifest.json`, docs; tests: NEW `tests/test_v2181_fixes.py` (21), updated
+`tests/test_solar_surplus.py`. `VERSION = "2.18.1"`. No entity / config-flow change
+(78 / 63). Full suite green: **475 passed / 0 failed**.
+
+---
 
 ### v2.18.0 (2026-12-10)
 **Live Activity: translucent iOS card + accent colour per charging mode**

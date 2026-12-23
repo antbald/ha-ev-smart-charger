@@ -145,14 +145,30 @@ Three separate signals are kept distinct and never collapsed: **`drawing_now`**
 **commanded** (`charger_controller.is_charging()` = switch echo;
 `get_current_amperage()` = setpoint). **All charger *control* decisions stay on
 the commanded signal** (byte-for-byte v2.1.x); measured power is used for
-charging *detection* (dashboard banner, night-charge grid blind-spot stop) and
-*diagnostics* only. The controller caches measured power solely for its
+charging *detection* (dashboard banner, night-charge no-draw stop, Hybrid Mode
+probe verification) and *diagnostics* only. The controller caches measured power solely for its
 operation diagnostic.
 
 Backward compatible: with no power sensor mapped, `read_charging_power` returns
 `None` and every consumer falls back to the status string / switch echo exactly
 as v2.1.x. Constants: `CHARGING_POWER_DRAWING_FLOOR_W = 200`,
-`CHARGING_POWER_GRACE_SECONDS = 15`, `NIGHT_GRID_DRAW_START_GRACE_SECONDS = 90`.
+`CHARGING_POWER_GRACE_SECONDS = 15`, `CHARGING_POWER_WAIT_GRACE_SECONDS = 30`,
+`NIGHT_GRID_DRAW_START_GRACE_SECONDS = 90`.
+
+**No-draw stop (v2.18.1, issue #77).** With a readable power sensor, power is
+authoritative and no status exempts a session:
+
+- Night Charge, grid and battery: power at or below the floor for 15 s (30 s in
+  `charger_wait`), after the 90 s start grace, switches the charger off and
+  completes the session terminally. A failed stop keeps the session for a retry.
+- Hybrid Mode: a probe without measured draw fails (`no EV draw`), and sustained
+  0 W in RIDING_EDGE fails too. Both feed the cooldown escalation.
+- An unmapped status sensor never ends a Night Charge session.
+
+**Sunset transition (v2.18.1, issue #78).** At night Solar Surplus hands over or
+stops only a charger it owns or was regulating at the last daytime tick
+(`_sunset_transition_pending`). Night Charge sessions and chargers started by the
+user are never touched.
 
 ### 4.1.1 EV charging Live Activity (v2.7.3, policy rewritten in v2.12.0)
 
@@ -590,6 +606,9 @@ Observed result:
 v2.0.0 adds `tests/test_power_model_and_charger_model.py` (ChargingModel, const
 helpers, parametrized `AmperageCalculator`, charger-model-gated decrease) and updates
 the config-flow tests for the new step sequences.
+
+v2.18.1 adds `tests/test_v2181_fixes.py` (no-draw stop in both night modes, Hybrid
+probe verification, sunset transition ownership).
 
 v2.2.0 extends `tests/test_power_model_and_charger_model.py` (charging-power reader
 incl. kW→W normalization + all-or-nothing three-phase, stateless `is_charging`
