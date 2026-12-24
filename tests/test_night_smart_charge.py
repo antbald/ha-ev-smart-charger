@@ -1337,6 +1337,10 @@ def _prime_completed_session(night_charge, *, ev_soc=62.0, ev_target=80):
     night_charge._last_completion_time = dt_util.now()
     night_charge._last_completion_date = dt_util.now().date()
     night_charge.is_active = MagicMock(return_value=False)
+    # Pin the target day to the calendar day used by _today_keys(): the real
+    # one moves to tomorrow once today's car-ready deadline has passed, which
+    # made these tests depend on the time of day they ran at.
+    night_charge._get_target_day = MagicMock(return_value=dt_util.now().date())
     night_charge.priority_balancer.get_ev_current_soc = AsyncMock(return_value=ev_soc)
     night_charge.priority_balancer.get_ev_target_for_today = MagicMock(
         return_value=ev_target

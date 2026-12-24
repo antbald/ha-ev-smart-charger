@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a **Home Assistant custom integration** for intelligent EV charging control. It manages EV charger automation based on solar production, time of day, battery levels, grid import protection, and intelligent priority balancing between EV and home battery charging.
 
 **Domain:** `ev_smart_charger`
-**Current Version:** 2.18.1
+**Current Version:** 2.18.2
 **Installation:** HACS custom repository or manual installation to `custom_components/ev_smart_charger`
 
 ## Development Commands
@@ -761,6 +761,25 @@ async def _set_amperage(self, target_amperage: int):
 - **Sensor Unavailability:** When amperage sensor returns None/unavailable (e.g., charger offline), `get_int(entity, default=None)` returns None without warnings (v1.3.7+). The system maintains current state until sensor becomes available again.
 
 ## Version History
+
+### v2.18.2 (2026-12-24)
+**FIX: Live Activity updates rang the phone like a notification**
+
+Updates of the open card were sent with `silent: true`, which only exists on the
+native Live Activity push. When the phone has no activity push token registered,
+the Companion push relay delivers the update as a regular alert with the default
+sound and ignores `silent`, so every refresh (SOC step, mode, power text) rang
+and woke the screen. Updates now also carry
+`push: {sound: none, interruption-level: passive}`
+(`LIVE_ACTIVITY_QUIET_PUSH`), the documented keys that make a regular alert
+quiet; the native path ignores them. The first push that starts the activity is
+unchanged (it may alert once).
+
+**Files**: `utils/mobile_notification_service.py`, `const.py`, `manifest.json`,
+docs; tests: `tests/test_live_activity_notifications.py`. `VERSION = "2.18.2"`.
+No entity / config-flow change (78 / 63).
+
+---
 
 ### v2.18.1 (2026-12-23)
 **FIX: sessions on an empty wallbox (#77) and sunset handover repeated all night (#78)**

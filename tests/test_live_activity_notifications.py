@@ -100,6 +100,7 @@ async def test_ev_charging_live_activity_payload_uses_current_snapshot(hass) -> 
     # The first push starts the activity: audible-once, never "silent"
     assert data["alert_once"] is True
     assert "silent" not in data
+    assert "push" not in data
 
 
 async def test_non_charging_status_is_appended_to_the_message(hass) -> None:
@@ -136,6 +137,9 @@ async def test_refresh_of_an_open_activity_is_marked_silent(hass) -> None:
     data = hass.services.async_call.await_args.args[2]["data"]
     assert data["silent"] is True
     assert data["alert_once"] is True
+    # v2.18.2: without an activity push token the relay delivers the update as
+    # a regular alert and ignores `silent`; these keys keep that alert quiet.
+    assert data["push"] == {"sound": "none", "interruption-level": "passive"}
 
 
 async def test_clear_ev_charging_live_activity_uses_clear_notification(hass) -> None:

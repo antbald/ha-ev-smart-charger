@@ -56,6 +56,8 @@ Most projects target one charger brand or assume a single-phase home. EV Smart C
 
 > **🆕 New in v2.6.0** — mass bug-fix & improvement release (issues #36–#42). Highlights: an optional **`grid_available` binary sensor** ([issue #36](https://github.com/antbald/ha-ev-smart-charger/issues/36)) stops Night Smart Charge grid mode during a **grid outage** so it doesn't drain the home battery on hybrid Battery First / UPS inverters (fail-safe: an unavailable sensor never triggers a false stop); a **customizable nighttime window** ([issue #42](https://github.com/antbald/ha-ev-smart-charger/issues/42)) via two opt-in offset numbers (start before sunset / end after sunrise); and a big **INFO log-noise reduction** ([issue #40](https://github.com/antbald/ha-ev-smart-charger/issues/40)) — idle ticks no longer flood the HA log. Also: valid day icons (#37), faster Generic-charger ramp-up (#38), a consistent Hybrid full-battery threshold (#39), and a cleaner telemetry log (#41). **All backward compatible** — the two features are opt-in.
 
+> **🔕 v2.18.2** — updates of the iOS **Live Activity** card no longer play a sound or wake the screen when the phone receives them as a regular notification. Only the start of the card may alert.
+
 > **🔧 v2.18.1** — fixes for [#77](https://github.com/antbald/ha-ev-smart-charger/issues/77) and [#78](https://github.com/antbald/ha-ev-smart-charger/issues/78). With a **charging-power sensor** mapped, **Night Smart Charge** (grid and battery mode) now ends a session and switches the charger off when the car draws no power, even if the wallbox keeps reporting `charger_wait`; **Hybrid Inverter Mode** no longer accepts a probe on an empty wallbox. **Solar Surplus** no longer repeats the sunset handover every minute, and at night leaves alone a charger it was not running.
 
 > **📱 v2.18.0** — the iOS **Live Activity** card now uses the system's translucent (Liquid Glass) material, and its icon and progress bar are colored by charging mode: green for solar surplus and normal charging, red for Boost, purple for Night Smart Charge, orange for Force Charge.
@@ -1440,8 +1442,10 @@ Lifecycle is otherwise conservative:
 - after closing, a new activity is not started for **2 minutes**, to protect the
   push-to-start budget;
 - the first push starts the activity normally; every later refresh is sent with
-  `silent: true` (push priority 5) and `alert_once: true`, so a card already on
-  screen never re-alerts;
+  `silent: true` (push priority 5), `alert_once: true` and, since v2.18.2,
+  `push: {sound: none, interruption-level: passive}`, so a card already on
+  screen never re-alerts, even when iOS receives the refresh as a regular
+  notification;
 - Boost Charge, Night Smart Charge and the normal-charging monitor share one
   lifecycle and one throttle clock on the config entry, so they cannot push the
   same tag independently;

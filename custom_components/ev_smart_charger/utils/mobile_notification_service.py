@@ -31,6 +31,9 @@ _LOGGER = logging.getLogger(__name__)
 # Notification title
 NOTIFICATION_TITLE = DEFAULT_NAME
 LIVE_ACTIVITY_TAG = "evsc_ev_charging"
+# iOS `data.push` keys that keep a refresh of the open card quiet when it is
+# delivered as a regular notification instead of a native activity update.
+LIVE_ACTIVITY_QUIET_PUSH = {"sound": "none", "interruption-level": "passive"}
 
 
 class MobileNotificationService:
@@ -437,6 +440,13 @@ class MobileNotificationService:
             # which is the documented setting for power-friendly refreshes of
             # an activity that is already on screen.
             extra_data["silent"] = True
+            # v2.18.2: `silent` only exists on the native Live Activity push.
+            # When the phone has no activity push token the relay delivers the
+            # update as a regular alert with the default sound, and ignores
+            # `silent` there. These two keys are the documented way to make
+            # that alert quiet (no sound, no screen wake); the native path
+            # ignores them.
+            extra_data["push"] = dict(LIVE_ACTIVITY_QUIET_PUSH)
 
         await self._send_notification(
             title=translate_runtime(self.hass, "live_activity.title"),

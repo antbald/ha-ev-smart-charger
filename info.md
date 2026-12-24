@@ -1,6 +1,8 @@
 **EV Smart Charger — MVP**  
 Sensore di stato + select per la modalità. Base per strategie di ricarica.
 
+**v2.18.2** — Correzione Live Activity iOS: gli aggiornamenti della card (percentuale, modalità, potenza) non fanno più suonare il telefono né accendono lo schermo quando vengono consegnati come notifica normale. Solo l'avvio della card può emettere un avviso.
+
 **v2.18.1** — Correzioni (issue #77, #78). Con un sensore di potenza di ricarica mappato, Night Smart Charge (rete e batteria) termina la sessione e spegne il caricatore se l'auto non assorbe energia, anche con stato `charger_wait`; Hybrid Inverter Mode non considera più riuscito un probe senza auto in carica. Solar Surplus non ripete più ogni minuto il passaggio al tramonto e di notte non tocca un caricatore che non gestisce.
 
 **v2.18.0** — Live Activity iOS: card sulla Lock Screen con il materiale traslucido di sistema (Liquid Glass), icona e barra colorate in base alla modalità (verde normale/surplus solare, rossa Boost, viola Night Charge, arancione Forza Ricarica). La Dynamic Island mantiene lo stile di sistema.

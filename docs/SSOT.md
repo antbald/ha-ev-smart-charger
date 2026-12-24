@@ -238,8 +238,11 @@ cannot spam clears. `async_remove()` closes the activity on unload rather than
 leaving it frozen for Apple's 8-hour expiry.
 
 **Payload.** The first push starts the activity; every later refresh carries
-`silent: true` (push priority 5) and `alert_once: true`, so a card already on
-screen never re-alerts. Mode labels are keys (`LIVE_ACTIVITY_MODE_*`) localized
+`silent: true` (push priority 5), `alert_once: true` and (v2.18.2)
+`push: {sound: none, interruption-level: passive}`, so a card already on
+screen never re-alerts. `silent` only acts on the native activity push; the
+`push` keys cover the relay's regular-alert fallback (no activity push token),
+which otherwise uses the default sound. Mode labels are keys (`LIVE_ACTIVITY_MODE_*`) localized
 at render time via `localization.py` (EN/IT/NL); the status suffix is omitted
 while plainly charging, since the mode label already says so.
 
@@ -606,6 +609,9 @@ Observed result:
 v2.0.0 adds `tests/test_power_model_and_charger_model.py` (ChargingModel, const
 helpers, parametrized `AmperageCalculator`, charger-model-gated decrease) and updates
 the config-flow tests for the new step sequences.
+
+v2.18.2 extends `tests/test_live_activity_notifications.py` (updates carry the
+quiet `push` keys, the start does not).
 
 v2.18.1 adds `tests/test_v2181_fixes.py` (no-draw stop in both night modes, Hybrid
 probe verification, sunset transition ownership).
