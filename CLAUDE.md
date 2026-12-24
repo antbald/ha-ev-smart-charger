@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a **Home Assistant custom integration** for intelligent EV charging control. It manages EV charger automation based on solar production, time of day, battery levels, grid import protection, and intelligent priority balancing between EV and home battery charging.
 
 **Domain:** `ev_smart_charger`
-**Current Version:** 2.19.0
+**Current Version:** 2.19.1
 **Installation:** HACS custom repository or manual installation to `custom_components/ev_smart_charger`
 
 ## Development Commands
@@ -761,6 +761,24 @@ async def _set_amperage(self, target_amperage: int):
 - **Sensor Unavailability:** When amperage sensor returns None/unavailable (e.g., charger offline), `get_int(entity, default=None)` returns None without warnings (v1.3.7+). The system maintains current state until sensor becomes available again.
 
 ## Version History
+
+### v2.19.1 (2026-12-24)
+**FIX: Live Activity showed only a timer**
+
+On iOS the v2.19.0 countdown (`chronometer` / `when` / `when_relative`) was
+shown in place of the message, so the card lost the target and the charging
+speed. The three keys are no longer sent and `_estimate_seconds_to_target()`,
+`LIVE_ACTIVITY_ETA_EFFICIENCY` and `LIVE_ACTIVITY_ETA_MAX_SECONDS` are removed.
+The rest of v2.19.0 is unchanged (message `Boost · 62% → 80% · 7.3 kW`, bar
+towards the target, 1-point SOC step, single Boost alert, state kept across
+restarts).
+
+**Files**: `utils/mobile_notification_service.py`, `const.py`, `manifest.json`,
+docs; tests: `tests/test_live_activity_notifications.py`. `VERSION = "2.19.1"`.
+No entity / config-flow change (78 / 63). Full suite green: **482 passed / 0
+failed**.
+
+---
 
 ### v2.19.0 (2026-12-24)
 **Live Activity: native countdown to target, finer percentage, bar towards the target, no double Boost alert, state kept across restarts**

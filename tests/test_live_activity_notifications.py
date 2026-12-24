@@ -9,7 +9,6 @@ import pytest
 from homeassistant.util import dt as dt_util
 
 from custom_components.ev_smart_charger.const import (
-    CONF_BATTERY_CAPACITY,
     CONF_EV_CHARGER_CURRENT,
     CONF_EV_CHARGER_STATUS,
     HELPER_CACHED_EV_SOC_SUFFIX,
@@ -263,8 +262,8 @@ async def test_sub_percent_jitter_never_pushes(hass) -> None:
     assert hass.services.async_call.call_count == 1
 
 
-async def test_countdown_to_target_runs_on_the_phone(hass) -> None:
-    """The card carries a native timer to the EV target (v2.19.0)."""
+async def test_card_never_carries_a_timer(hass) -> None:
+    """No countdown: on iOS it replaced the target and speed text (v2.19.1)."""
     hass.services.async_call = AsyncMock()
     _charging_states(hass, soc="62", target="80")
     _enable_live_activities(hass)
@@ -272,46 +271,10 @@ async def test_countdown_to_target_runs_on_the_phone(hass) -> None:
 
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
 
-    data = hass.services.async_call.await_args.args[2]["data"]
-    # 18% of the default 50 kWh = 9 kWh at 7.2 kW x 0.9 → 5000 s
-    assert data["chronometer"] is True
-    assert data["when_relative"] is True
-    assert data["when"] == 5000
-
-
-async def test_countdown_falls_back_to_the_amperage_setpoint(hass) -> None:
-    """Without a power sensor the estimate uses amps x effective voltage."""
-    hass.services.async_call = AsyncMock()
-    _charging_states(hass, soc="62", target="80")
-    _enable_live_activities(hass)
-    runtime_data = _runtime_data(power=None)
-    runtime_data.power_model.effective_voltage = 230
-    runtime_data.config[CONF_BATTERY_CAPACITY] = 60
-    service = _service(hass, runtime_data)
-
-    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
-
-    data = hass.services.async_call.await_args.args[2]["data"]
-    # 10.8 kWh at 16 A x 230 V x 0.9 = 3.312 kW → 11739 s
-    assert data["when"] == 11739
-
-
-@pytest.mark.parametrize(
-    ("soc", "power"),
-    [("80", 7200.0), ("90", 7200.0), ("62", 0.0), ("62", 150.0)],
-)
-async def test_no_countdown_when_there_is_nothing_to_count(hass, soc, power) -> None:
-    """Target met or car not drawing: no timer is sent."""
-    hass.services.async_call = AsyncMock()
-    _charging_states(hass, soc=soc, target="80")
-    _enable_live_activities(hass)
-    service = _service(hass, _runtime_data(power=power))
-
-    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
-
-    data = hass.services.async_call.await_args.args[2]["data"]
-    assert "chronometer" not in data
-    assert "when" not in data
+    call = hass.services.async_call.await_args.args[2]
+    assert "62% → 80%" in call["message"]
+    for key in ("chronometer", "when", "when_relative"):
+        assert key not in call["data"]
 
 
 async def test_bar_is_full_once_the_target_is_passed(hass) -> None:

@@ -7,18 +7,13 @@ from homeassistant.const import STATE_ON
 from homeassistant.util import dt as dt_util
 
 from ..const import (
-    CHARGING_POWER_DRAWING_FLOOR_W,
-    CONF_BATTERY_CAPACITY,
     CONF_EV_CHARGER_CURRENT,
     CONF_EV_CHARGER_STATUS,
-    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_NAME,
     HELPER_CACHED_EV_SOC_SUFFIX,
     HELPER_LIVE_ACTIVITIES_ENABLED_SUFFIX,
     HELPER_TODAY_EV_TARGET_SUFFIX,
     LIVE_ACTIVITY_COLOR_DEFAULT,
-    LIVE_ACTIVITY_ETA_EFFICIENCY,
-    LIVE_ACTIVITY_ETA_MAX_SECONDS,
     LIVE_ACTIVITY_MIN_TRANSITION_SECONDS,
     LIVE_ACTIVITY_MIN_DISPLAY_REFRESH_SECONDS,
     LIVE_ACTIVITY_MIN_UPDATE_SECONDS,
@@ -463,13 +458,6 @@ class MobileNotificationService:
             # that alert quiet (no sound, no screen wake); the native path
             # ignores them.
             extra_data["push"] = dict(LIVE_ACTIVITY_QUIET_PUSH)
-        if snapshot["eta_seconds"] is not None:
-            # v2.19.0: a countdown to the EV target that the phone runs by
-            # itself, so the card keeps moving between two pushes.
-            extra_data["chronometer"] = True
-            extra_data["when"] = snapshot["eta_seconds"]
-            extra_data["when_relative"] = True
-
         await self._send_notification(
             title=translate_runtime(self.hass, "live_activity.title"),
             message=snapshot["message"],
@@ -594,49 +582,9 @@ class MobileNotificationService:
             "critical_text": critical_text,
             "progress": bar_value,
             "progress_max": bar_max,
-            "eta_seconds": self._estimate_seconds_to_target(
-                ev_soc, target_soc, amperage, charging_power_w
-            ),
             "soc": None if progress is None else float(progress),
             "signature": signature,
         }
-
-    def _estimate_seconds_to_target(
-        self,
-        ev_soc: float | None,
-        target_soc: float | None,
-        amperage: float | None,
-        charging_power_w: float | None,
-    ) -> int | None:
-        """Seconds until the EV reaches its target, or None when unknowable.
-
-        Uses the measured charging power, else the amperage setpoint times the
-        effective voltage. None while the car is not drawing, when the target
-        is already met, or when the estimate exceeds a day.
-        """
-        if ev_soc is None or target_soc is None or target_soc <= ev_soc:
-            return None
-        power_w = charging_power_w
-        if power_w is None and amperage:
-            power_model = self._runtime_data.power_model if self._runtime_data else None
-            try:
-                power_w = amperage * float(power_model.effective_voltage)
-            except (AttributeError, TypeError, ValueError):
-                return None
-        if power_w is None or power_w <= CHARGING_POWER_DRAWING_FLOOR_W:
-            return None
-        config = self._runtime_data.config if self._runtime_data else {}
-        try:
-            capacity_kwh = float(
-                config.get(CONF_BATTERY_CAPACITY) or DEFAULT_BATTERY_CAPACITY
-            )
-        except (TypeError, ValueError):
-            capacity_kwh = DEFAULT_BATTERY_CAPACITY
-        energy_wh = (target_soc - ev_soc) / 100.0 * capacity_kwh * 1000.0
-        seconds = energy_wh / (power_w * LIVE_ACTIVITY_ETA_EFFICIENCY) * 3600.0
-        if seconds <= 0 or seconds > LIVE_ACTIVITY_ETA_MAX_SECONDS:
-            return None
-        return int(round(seconds))
 
     def _start_cooldown_elapsed(self, state: LiveActivityState) -> bool:
         """Return True when a new activity may be started."""
