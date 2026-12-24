@@ -2,7 +2,7 @@
 
 # ========== INTEGRATION METADATA ==========
 DOMAIN = "ev_smart_charger"
-VERSION = "2.18.2"
+VERSION = "2.19.0"
 DEFAULT_NAME = "EV Smart Charger"
 FRONTEND_URL_BASE = "/api/ev_smart_charger/frontend"
 FRONTEND_CARD_FILENAME = "ev-smart-charger-dashboard.js"
@@ -264,7 +264,16 @@ LIVE_ACTIVITY_MIN_TRANSITION_SECONDS = 30
 # EV SOC hysteresis: push only after the SOC moved this many points away from
 # the value that was last pushed (not a fixed bucket, so a reading oscillating
 # across a boundary cannot flap).
-LIVE_ACTIVITY_SOC_STEP_PERCENT = 5
+LIVE_ACTIVITY_SOC_STEP_PERCENT = 1
+# v2.19.0: the card carries a native countdown to the EV target. The estimate
+# uses the same 0.9 charging efficiency as the Night Charge feasibility check,
+# and is left out when it would be meaningless (not drawing, or absurdly far).
+LIVE_ACTIVITY_ETA_EFFICIENCY = 0.9
+LIVE_ACTIVITY_ETA_MAX_SECONDS = 24 * 3600
+# A restored "open" activity older than Apple's 8-hour limit no longer exists.
+LIVE_ACTIVITY_MAX_AGE_SECONDS = 8 * 3600
+LIVE_ACTIVITY_STORAGE_VERSION = 1
+LIVE_ACTIVITY_STORAGE_SAVE_DELAY_SECONDS = 5
 # How long charging must stay undetected before the activity is ended, when the
 # only evidence is that measured power fell away. Longer than the Tuya
 # stop→set→start decrease sequence and than one monitor tick.

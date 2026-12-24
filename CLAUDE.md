@@ -7,7 +7,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 This is a **Home Assistant custom integration** for intelligent EV charging control. It manages EV charger automation based on solar production, time of day, battery levels, grid import protection, and intelligent priority balancing between EV and home battery charging.
 
 **Domain:** `ev_smart_charger`
-**Current Version:** 2.18.2
+**Current Version:** 2.19.0
 **Installation:** HACS custom repository or manual installation to `custom_components/ev_smart_charger`
 
 ## Development Commands
@@ -761,6 +761,48 @@ async def _set_amperage(self, target_amperage: int):
 - **Sensor Unavailability:** When amperage sensor returns None/unavailable (e.g., charger offline), `get_int(entity, default=None)` returns None without warnings (v1.3.7+). The system maintains current state until sensor becomes available again.
 
 ## Version History
+
+### v2.19.0 (2026-12-24)
+**Live Activity: native countdown to target, finer percentage, bar towards the target, no double Boost alert, state kept across restarts**
+
+All in `utils/mobile_notification_service.py` unless noted.
+
+- **Countdown.** `_estimate_seconds_to_target()` = (target − SOC)% × battery
+  capacity (`CONF_BATTERY_CAPACITY`, default `DEFAULT_BATTERY_CAPACITY`) /
+  (power × `LIVE_ACTIVITY_ETA_EFFICIENCY` 0.9). Power is the measured charging
+  power, else amperage × `power_model.effective_voltage`. Sent as
+  `chronometer: true`, `when: <seconds>`, `when_relative: true`, so the phone
+  runs the timer between pushes. Omitted when the target is met, the power is at
+  or below `CHARGING_POWER_DRAWING_FLOOR_W`, or the estimate exceeds
+  `LIVE_ACTIVITY_ETA_MAX_SECONDS` (24 h). It is recomputed on every push and
+  does not schedule one.
+- **Percentage.** `LIVE_ACTIVITY_SOC_STEP_PERCENT` 5 → 1; the 300 s floor is
+  unchanged (at most 12 SOC pushes per hour).
+- **Bar and text.** `progress_max` is today's target (bar full = car ready;
+  `progress` is clamped to it), 100 when no target is known. iOS hides
+  `critical_text` on the Lock Screen when a bar is shown, so the message now
+  carries the level: `Boost · 62% → 80% · 7.3 kW`.
+- **Boost start.** `send_ev_charging_live_activity()` returns
+  `LIVE_ACTIVITY_STARTED` / `LIVE_ACTIVITY_UPDATED` / `None`.
+  `send_boost_charge_started_notification()` sends the card first and skips the
+  "Boost started" notification when the card just started. It still notifies
+  when the card was already open (quiet update) or Live Activities are off.
+- **Restart.** `LiveActivityState.as_dict()` / `restore()` (`runtime.py`) and a
+  `Store` per entry (`ev_smart_charger.<entry_id>.live_activity`, loaded by
+  `_async_restore_live_activity_state()` in `__init__.py`, saved with a 5 s
+  delay after each push or clear, deleted in `async_remove_entry`). A stored
+  activity older than `LIVE_ACTIVITY_MAX_AGE_SECONDS` (8 h) is restored closed.
+  Storage errors never block setup or a push.
+
+**Not verified on a device**: how iOS lays out the timer on the Lock Screen and
+in the Dynamic Island.
+
+**Files**: `utils/mobile_notification_service.py`, `runtime.py`, `__init__.py`,
+`const.py`, `manifest.json`, docs; tests: `tests/test_live_activity_notifications.py`
+(+12). `VERSION = "2.19.0"`. No entity / config-flow change (78 / 63). Full
+suite green: **487 passed / 0 failed**.
+
+---
 
 ### v2.18.2 (2026-12-24)
 **FIX: Live Activity updates rang the phone like a notification**

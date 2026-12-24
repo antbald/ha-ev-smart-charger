@@ -56,6 +56,8 @@ Most projects target one charger brand or assume a single-phase home. EV Smart C
 
 > **🆕 New in v2.6.0** — mass bug-fix & improvement release (issues #36–#42). Highlights: an optional **`grid_available` binary sensor** ([issue #36](https://github.com/antbald/ha-ev-smart-charger/issues/36)) stops Night Smart Charge grid mode during a **grid outage** so it doesn't drain the home battery on hybrid Battery First / UPS inverters (fail-safe: an unavailable sensor never triggers a false stop); a **customizable nighttime window** ([issue #42](https://github.com/antbald/ha-ev-smart-charger/issues/42)) via two opt-in offset numbers (start before sunset / end after sunrise); and a big **INFO log-noise reduction** ([issue #40](https://github.com/antbald/ha-ev-smart-charger/issues/40)) — idle ticks no longer flood the HA log. Also: valid day icons (#37), faster Generic-charger ramp-up (#38), a consistent Hybrid full-battery threshold (#39), and a cleaner telemetry log (#41). **All backward compatible** — the two features are opt-in.
 
+> **⏱️ v2.19.0** — the iOS **Live Activity** card now shows a **countdown to the EV target** that runs on the phone between updates, refreshes the percentage at every point (at most every 5 minutes), and fills its bar towards **today's target** (full = car ready), with the level in the text (`62% → 80%`). Starting Boost no longer alerts twice, and after a Home Assistant restart the open card keeps updating quietly.
+
 > **🔕 v2.18.2** — updates of the iOS **Live Activity** card no longer play a sound or wake the screen when the phone receives them as a regular notification. Only the start of the card may alert.
 
 > **🔧 v2.18.1** — fixes for [#77](https://github.com/antbald/ha-ev-smart-charger/issues/77) and [#78](https://github.com/antbald/ha-ev-smart-charger/issues/78). With a **charging-power sensor** mapped, **Night Smart Charge** (grid and battery mode) now ends a session and switches the charger off when the car draws no power, even if the wallbox keeps reporting `charger_wait`; **Hybrid Inverter Mode** no longer accepts a probe on an empty wallbox. **Solar Surplus** no longer repeats the sunset handover every minute, and at night leaves alone a charger it was not running.
@@ -1406,7 +1408,7 @@ push is scheduled by **discrete state changes only**:
 |---|:---:|---|
 | Charging mode (Boost / Night / Solar Surplus / Force / Charging) | ✅ | Floored at 30 s |
 | Today's EV target SOC | ✅ | Floored at 30 s |
-| EV SOC | ✅ | Only after moving **5 points** from the last pushed value, and at most every **5 minutes** |
+| EV SOC | ✅ | After moving **1 point** from the last pushed value (5 before v2.19.0), and at most every **5 minutes** |
 | Charging power (kW) | ❌ | Display-only — refreshed on the next scheduled push |
 | Amperage | ❌ | Display-only |
 | Wallbox status | ❌ | Display-only |
@@ -1446,6 +1448,9 @@ Lifecycle is otherwise conservative:
   `push: {sound: none, interruption-level: passive}`, so a card already on
   screen never re-alerts, even when iOS receives the refresh as a regular
   notification;
+- since v2.19.0 the card state is saved, so after a Home Assistant restart the
+  next refresh is still a quiet update of the open card (a saved card older
+  than Apple's 8-hour limit is treated as closed);
 - Boost Charge, Night Smart Charge and the normal-charging monitor share one
   lifecycle and one throttle clock on the config entry, so they cannot push the
   same tag independently;
@@ -1477,10 +1482,20 @@ even in the good case it took up to 6 minutes. If you still see it, check that
 `ev_charger_switch` (or, in button mode, the charging-power sensor) and
 (ideally) `ev_charger_status` are mapped in the integration options — they are the signals the fast paths key off.
 
+**What the card shows (v2.19.0).** The text reads
+`Mode · current% → target% · speed`. The bar fills towards today's EV target,
+so a full bar means the car is ready, also when charging continues above the
+target. The timer counts down to the target: it is an estimate from the EV
+battery capacity set in the integration, the missing percentage and the current
+charging power (90 % efficiency assumed), recalculated at every refresh. It is
+hidden when the target is reached or the car is not drawing power. When a card
+starts for a Boost session, the separate "Boost started" notification is not
+sent.
+
 **The card looks stale.** That is usually correct behaviour: charging power,
 amperage and wallbox status are display-only and refresh on the next scheduled
-push (a mode change, an EV target change, or 5 points of EV SOC). The SOC ring
-and progress bar are the values that track your session.
+push (a mode change, an EV target change, or 1 point of EV SOC, at most every
+5 minutes). The countdown runs on the phone and keeps moving in between.
 
 **The card shows 0 W / no speed.** Map your wallbox's charging-power sensor in
 the integration's Sensors step. Without it the activity falls back to the

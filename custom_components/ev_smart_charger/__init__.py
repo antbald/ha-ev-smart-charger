@@ -14,6 +14,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.exceptions import ConfigEntryNotReady
 from homeassistant.helpers import entity_registry as er, issue_registry as ir
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_time_interval,
@@ -28,6 +29,7 @@ from .const import (
     DOMAIN,
     FRONTEND_CARD_FILENAME,
     FRONTEND_URL_BASE,
+    LIVE_ACTIVITY_STORAGE_VERSION,
     PLATFORMS,
     TELEMETRY_PING_INTERVAL_HOURS,
     TOTAL_INTEGRATION_ENTITIES,
@@ -259,6 +261,26 @@ async def _async_wait_for_helper_registration(
         ) from err
 
 
+async def _async_restore_live_activity_state(
+    hass: HomeAssistant, entry: ConfigEntry, runtime_data: EVSCRuntimeData
+) -> None:
+    """Restore the open Live Activity across a restart (v2.19.0).
+
+    Without it the first push after a restart is treated as a new activity and
+    alerts, although the card is still on the Lock Screen. Never blocks setup.
+    """
+    try:
+        store = Store(
+            hass,
+            LIVE_ACTIVITY_STORAGE_VERSION,
+            f"{DOMAIN}.{entry.entry_id}.live_activity",
+        )
+        runtime_data.live_activity.restore(await store.async_load())
+        runtime_data.live_activity_store = store
+    except Exception as err:  # noqa: BLE001 - storage must never block setup
+        _LOGGER.warning("Could not restore the Live Activity state: %s", err)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up EV Smart Charger from a config entry."""
     hass.data.setdefault(DOMAIN, {})
@@ -278,6 +300,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # once, and share it across all runtime components via runtime_data.
     runtime_data.power_model = ChargingModel.from_config(entry.data)
     entry.runtime_data = runtime_data
+    await _async_restore_live_activity_state(hass, entry, runtime_data)
 
     _LOGGER.info("=" * 64)
     _LOGGER.info(f"🚗 EV Smart Charger v{VERSION} - Starting setup")
@@ -666,6 +689,18 @@ async def _reload_on_update(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Reload the integration when config entry is updated."""
     _LOGGER.info("🔄 Configuration updated - reloading integration")
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the stored Live Activity state with the entry (v2.19.0)."""
+    try:
+        await Store(
+            hass,
+            LIVE_ACTIVITY_STORAGE_VERSION,
+            f"{DOMAIN}.{entry.entry_id}.live_activity",
+        ).async_remove()
+    except Exception as err:  # noqa: BLE001 - best-effort cleanup
+        _LOGGER.debug("Could not delete the Live Activity state: %s", err)
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

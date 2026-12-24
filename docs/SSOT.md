@@ -194,7 +194,7 @@ invisible (the service call succeeds, nothing is logged, the device is silent).
 
 - **trigger set** (`snapshot["signature"]` + `snapshot["soc"]`): charging mode
   and today's EV target, plus the EV SOC compared with
-  `LIVE_ACTIVITY_SOC_STEP_PERCENT` (5) hysteresis *against the last pushed
+  `LIVE_ACTIVITY_SOC_STEP_PERCENT` (1 since v2.19.0, 5 before) hysteresis *against the last pushed
   value* — not a fixed bucket, so an oscillating reading cannot flap;
 - **display-only**: charging power, amperage and wallbox status. They are
   rendered into the message but never schedule a push. This is the v2.12.0 fix:
@@ -236,6 +236,22 @@ a new activity may start. `clear_ev_charging_live_activity()` is a no-op when no
 believed open (pass `force=True` for defensive teardown), so repeated stop paths
 cannot spam clears. `async_remove()` closes the activity on unload rather than
 leaving it frozen for Apple's 8-hour expiry.
+
+**Card content (v2.19.0).** Message: `mode · SOC% → target% · speed[ · status]`.
+`progress` / `progress_max` = SOC clamped to the target / the target (0–100
+when no target is known). A native countdown (`chronometer`, `when` in seconds,
+`when_relative`) runs to the target: (target − SOC)% × battery capacity /
+(power × 0.9), with measured power or amperage × effective voltage. It is
+omitted at or below `CHARGING_POWER_DRAWING_FLOOR_W`, when the target is met,
+or above 24 h, and never schedules a push.
+
+**Persistence (v2.19.0).** `LiveActivityState` is saved per entry in a `Store`
+(`ev_smart_charger.<entry_id>.live_activity`) after each push or clear and
+restored at setup, so the first push after a restart is a quiet update. A
+stored activity older than 8 h is restored closed.
+
+**Boost start (v2.19.0).** `send_boost_charge_started_notification()` pushes the
+card first and skips the notification when the card just started.
 
 **Payload.** The first push starts the activity; every later refresh carries
 `silent: true` (push priority 5), `alert_once: true` and (v2.18.2)
@@ -609,6 +625,9 @@ Observed result:
 v2.0.0 adds `tests/test_power_model_and_charger_model.py` (ChargingModel, const
 helpers, parametrized `AmperageCalculator`, charger-model-gated decrease) and updates
 the config-flow tests for the new step sequences.
+
+v2.19.0 adds 12 tests there (countdown, bar towards the target, 1-point SOC
+step, single Boost start alert, state restored after a restart).
 
 v2.18.2 extends `tests/test_live_activity_notifications.py` (updates carry the
 quiet `push` keys, the start does not).

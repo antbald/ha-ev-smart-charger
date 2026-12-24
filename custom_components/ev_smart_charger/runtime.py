@@ -7,6 +7,9 @@ from datetime import datetime
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.util import dt as dt_util
+
+from .const import LIVE_ACTIVITY_MAX_AGE_SECONDS
 
 
 @dataclass
@@ -26,6 +29,48 @@ class LiveActivityState:
     last_pushed_soc: float | None = None
     last_message: str | None = None
     ended_at: datetime | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Serialize for storage (v2.19.0)."""
+        return {
+            "active": self.active,
+            "signature": list(self.signature) if self.signature else None,
+            "last_update": self.last_update.isoformat() if self.last_update else None,
+            "last_pushed_soc": self.last_pushed_soc,
+            "last_message": self.last_message,
+            "ended_at": self.ended_at.isoformat() if self.ended_at else None,
+        }
+
+    def restore(self, data: Any) -> None:
+        """Load a stored state, so a restart does not re-alert an open card.
+
+        An activity whose last push is older than Apple's 8-hour limit is gone
+        from the phone, so it is restored as closed.
+        """
+        if not isinstance(data, dict):
+            return
+        last_update = _parse_stored_datetime(data.get("last_update"))
+        active = bool(data.get("active")) and last_update is not None
+        if active:
+            age = (dt_util.utcnow() - last_update).total_seconds()
+            active = age < LIVE_ACTIVITY_MAX_AGE_SECONDS
+        self.ended_at = _parse_stored_datetime(data.get("ended_at"))
+        self.active = active
+        if not active:
+            return
+        signature = data.get("signature")
+        self.signature = tuple(signature) if isinstance(signature, list) else None
+        self.last_update = last_update
+        soc = data.get("last_pushed_soc")
+        self.last_pushed_soc = float(soc) if isinstance(soc, (int, float)) else None
+        message = data.get("last_message")
+        self.last_message = message if isinstance(message, str) else None
+
+
+def _parse_stored_datetime(value: Any) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    return dt_util.parse_datetime(value)
 
 
 @dataclass
@@ -54,6 +99,8 @@ class EVSCRuntimeData:
     power_model: Any | None = None  # ChargingModel (phase mode + charger model, v2.0.0)
     # Lifecycle + throttle of the shared EV charging Live Activity (v2.12.0)
     live_activity: LiveActivityState = field(default_factory=LiveActivityState)
+    # Storage for the state above, so it survives a restart (v2.19.0)
+    live_activity_store: Any | None = None
 
     def register_entity(self, key: str, entity_id: str, entity: Any) -> None:
         """Register an integration-owned entity."""

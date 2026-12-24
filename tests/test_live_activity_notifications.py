@@ -9,6 +9,7 @@ import pytest
 from homeassistant.util import dt as dt_util
 
 from custom_components.ev_smart_charger.const import (
+    CONF_BATTERY_CAPACITY,
     CONF_EV_CHARGER_CURRENT,
     CONF_EV_CHARGER_STATUS,
     HELPER_CACHED_EV_SOC_SUFFIX,
@@ -19,9 +20,13 @@ from custom_components.ev_smart_charger.const import (
     LIVE_ACTIVITY_MODE_NIGHT_GRID,
     LIVE_ACTIVITY_RESTART_COOLDOWN_SECONDS,
 )
-from custom_components.ev_smart_charger.runtime import EVSCRuntimeData
+from custom_components.ev_smart_charger.runtime import (
+    EVSCRuntimeData,
+    LiveActivityState,
+)
 from custom_components.ev_smart_charger.utils.mobile_notification_service import (
     LIVE_ACTIVITY_TAG,
+    LIVE_ACTIVITY_UPDATED,
     MobileNotificationService,
 )
 
@@ -89,12 +94,13 @@ async def test_ev_charging_live_activity_payload_uses_current_snapshot(hass) -> 
     assert notify_call.args[1] == "mobile_app_test_phone"
     assert payload["title"] == "EV Charging"
     # Status suffix is omitted while plainly charging (the mode already says it)
-    assert payload["message"] == "Boost · 7.3 kW · Target 80%"
+    assert payload["message"] == "Boost · 62% → 80% · 7.3 kW"
     assert data["tag"] == LIVE_ACTIVITY_TAG
     assert data["live_update"] is True
     assert data["critical_text"] == "62%"
+    # v2.19.0: the bar fills towards the target, not towards 100%
     assert data["progress"] == 62
-    assert data["progress_max"] == 100
+    assert data["progress_max"] == 80
     assert data["notification_icon"] == "mdi:ev-station"
     assert data["url"] == "/ev-smart-charger"
     # The first push starts the activity: audible-once, never "silent"
@@ -114,7 +120,7 @@ async def test_non_charging_status_is_appended_to_the_message(hass) -> None:
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
 
     payload = hass.services.async_call.await_args.args[2]
-    assert payload["message"] == "Boost · 7.3 kW · Target 80% · Waiting"
+    assert payload["message"] == "Boost · 62% → 80% · 7.3 kW · Waiting"
 
 
 async def test_refresh_of_an_open_activity_is_marked_silent(hass) -> None:
@@ -211,7 +217,7 @@ async def test_display_only_changes_refresh_on_a_slow_floor(hass) -> None:
 
 
 async def test_soc_update_needs_both_a_full_step_and_the_min_interval(hass) -> None:
-    """SOC pushes honour a 5-point hysteresis and the 5-minute floor."""
+    """SOC pushes honour a 1-point step and the 5-minute floor (v2.19.0)."""
     hass.services.async_call = AsyncMock()
     _charging_states(hass, soc="60")
     _enable_live_activities(hass)
@@ -221,38 +227,196 @@ async def test_soc_update_needs_both_a_full_step_and_the_min_interval(hass) -> N
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
 
     # Step crossed but the interval has not elapsed → no push.
-    hass.states.async_set("sensor.evsc_cached_ev_soc", "66")
+    hass.states.async_set("sensor.evsc_cached_ev_soc", "63")
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
     assert hass.services.async_call.call_count == 1
 
-    # Interval elapsed but the SOC only crept 2 points → still no push.
+    # Interval elapsed but the shown percentage is the same → still no push.
     runtime_data.live_activity.last_update = dt_util.utcnow() - timedelta(hours=1)
-    hass.states.async_set("sensor.evsc_cached_ev_soc", "62")
+    hass.states.async_set("sensor.evsc_cached_ev_soc", "60.3")
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
     assert hass.services.async_call.call_count == 1
 
-    # Both conditions met.
-    hass.states.async_set("sensor.evsc_cached_ev_soc", "65")
+    # Both conditions met: one point is enough.
+    hass.states.async_set("sensor.evsc_cached_ev_soc", "61")
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
     assert hass.services.async_call.call_count == 2
+    payload = hass.services.async_call.await_args.args[2]
+    assert payload["message"].startswith("Boost · 61% → 80%")
 
 
-async def test_soc_hysteresis_is_measured_from_the_last_pushed_value(hass) -> None:
-    """An oscillating reading cannot flap across a fixed bucket boundary."""
+async def test_sub_percent_jitter_never_pushes(hass) -> None:
+    """A reading that wobbles inside the shown percentage is not a change."""
     hass.services.async_call = AsyncMock()
-    _charging_states(hass, soc="49")
+    _charging_states(hass, soc="49.2")
     _enable_live_activities(hass)
     runtime_data = _runtime_data()
     service = _service(hass, runtime_data)
 
     await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
 
-    for soc in ("51", "49", "52", "48", "51"):
+    for soc in ("49.4", "48.6", "49.3", "48.9"):
         runtime_data.live_activity.last_update = dt_util.utcnow() - timedelta(hours=1)
         hass.states.async_set("sensor.evsc_cached_ev_soc", soc)
         await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
 
     assert hass.services.async_call.call_count == 1
+
+
+async def test_countdown_to_target_runs_on_the_phone(hass) -> None:
+    """The card carries a native timer to the EV target (v2.19.0)."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass, soc="62", target="80")
+    _enable_live_activities(hass)
+    service = _service(hass, _runtime_data(power=7200.0))
+
+    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
+
+    data = hass.services.async_call.await_args.args[2]["data"]
+    # 18% of the default 50 kWh = 9 kWh at 7.2 kW x 0.9 → 5000 s
+    assert data["chronometer"] is True
+    assert data["when_relative"] is True
+    assert data["when"] == 5000
+
+
+async def test_countdown_falls_back_to_the_amperage_setpoint(hass) -> None:
+    """Without a power sensor the estimate uses amps x effective voltage."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass, soc="62", target="80")
+    _enable_live_activities(hass)
+    runtime_data = _runtime_data(power=None)
+    runtime_data.power_model.effective_voltage = 230
+    runtime_data.config[CONF_BATTERY_CAPACITY] = 60
+    service = _service(hass, runtime_data)
+
+    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
+
+    data = hass.services.async_call.await_args.args[2]["data"]
+    # 10.8 kWh at 16 A x 230 V x 0.9 = 3.312 kW → 11739 s
+    assert data["when"] == 11739
+
+
+@pytest.mark.parametrize(
+    ("soc", "power"),
+    [("80", 7200.0), ("90", 7200.0), ("62", 0.0), ("62", 150.0)],
+)
+async def test_no_countdown_when_there_is_nothing_to_count(hass, soc, power) -> None:
+    """Target met or car not drawing: no timer is sent."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass, soc=soc, target="80")
+    _enable_live_activities(hass)
+    service = _service(hass, _runtime_data(power=power))
+
+    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
+
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert "chronometer" not in data
+    assert "when" not in data
+
+
+async def test_bar_is_full_once_the_target_is_passed(hass) -> None:
+    """Opportunistic charging above the target keeps the bar at 'ready'."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass, soc="91", target="80")
+    _enable_live_activities(hass)
+    service = _service(hass, _runtime_data())
+
+    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_BOOST)
+
+    payload = hass.services.async_call.await_args.args[2]
+    assert payload["data"]["progress"] == 80
+    assert payload["data"]["progress_max"] == 80
+    assert payload["message"].startswith("Boost · 91% → 80%")
+
+
+async def test_boost_start_does_not_alert_twice(hass) -> None:
+    """A card that just started replaces the Boost start notification."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass)
+    _enable_live_activities(hass)
+    service = _service(hass, _runtime_data())
+
+    await service.send_boost_charge_started_notification(16, 62.0, 80)
+
+    assert hass.services.async_call.call_count == 1
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert data["tag"] == LIVE_ACTIVITY_TAG
+
+
+async def test_boost_start_still_notifies_when_the_card_was_already_open(hass) -> None:
+    """Boosting a running session refreshes the card quietly, so it notifies."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass)
+    _enable_live_activities(hass)
+    service = _service(hass, _runtime_data())
+    await service.send_ev_charging_live_activity(mode=LIVE_ACTIVITY_MODE_NIGHT_GRID)
+
+    await service.send_boost_charge_started_notification(16, 62.0, 80)
+
+    tags = [c.args[2]["data"]["tag"] for c in hass.services.async_call.await_args_list]
+    assert tags == [LIVE_ACTIVITY_TAG, LIVE_ACTIVITY_TAG, "evsc_boost_charge"]
+
+
+async def test_boost_start_notifies_when_live_activities_are_off(hass) -> None:
+    """With the feature off the notification is the only start signal."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass)
+    hass.states.async_set("switch.evsc_live_activities_enabled", "off")
+    service = _service(hass, _runtime_data())
+
+    await service.send_boost_charge_started_notification(16, 62.0, 80)
+
+    assert hass.services.async_call.call_count == 1
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert data["tag"] == "evsc_boost_charge"
+
+
+async def test_open_activity_survives_a_restart(hass) -> None:
+    """A restored state keeps the next push a quiet update (v2.19.0)."""
+    hass.services.async_call = AsyncMock()
+    _charging_states(hass, soc="60")
+    _enable_live_activities(hass)
+    before = _runtime_data()
+    before.live_activity_store = Mock()
+    await _service(hass, before).send_ev_charging_live_activity(
+        mode=LIVE_ACTIVITY_MODE_BOOST
+    )
+    save, delay = before.live_activity_store.async_delay_save.call_args.args
+    stored = save()
+    assert delay > 0
+
+    after = _runtime_data()
+    after.live_activity.restore(stored)
+    assert after.live_activity.active is True
+    assert after.live_activity.signature == before.live_activity.signature
+
+    after.live_activity.last_update = dt_util.utcnow() - timedelta(hours=1)
+    hass.states.async_set("sensor.evsc_cached_ev_soc", "64")
+    outcome = await _service(hass, after).send_ev_charging_live_activity(
+        mode=LIVE_ACTIVITY_MODE_BOOST
+    )
+
+    assert outcome == LIVE_ACTIVITY_UPDATED
+    data = hass.services.async_call.await_args.args[2]["data"]
+    assert data["silent"] is True
+
+
+async def test_expired_or_corrupt_stored_state_is_restored_closed(hass) -> None:
+    """Past Apple's 8-hour limit the card is gone; garbage is ignored."""
+    state = LiveActivityState()
+    state.restore(
+        {
+            "active": True,
+            "last_update": (dt_util.utcnow() - timedelta(hours=9)).isoformat(),
+            "signature": ["boost", 80],
+        }
+    )
+    assert state.active is False
+
+    for garbage in (None, "x", [], {"active": True}, {"active": True, "last_update": 5}):
+        state = LiveActivityState()
+        state.restore(garbage)
+        assert state.active is False
 
 
 async def test_mode_change_pushes_promptly(hass) -> None:

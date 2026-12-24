@@ -76,6 +76,8 @@ Car Ready-flags per weekdag bepalen of de auto de volgende ochtend echt klaar mo
 
 Sinds v2.18.1 beëindigt Night Smart Charge (net- en batterijmodus) de sessie en schakelt de lader uit wanneer de gemeten laadstroom op nul blijft, ook bij status `charger_wait` (vereist een laadvermogensensor). Hybrid-modus keurt een test zonder ladende auto niet meer goed, en Solar Surplus herhaalt de overdracht bij zonsondergang niet meer elke minuut.
 
+Sinds v2.19.0 toont de iOS Live Activity een afteltimer tot het EV-doel die op de telefoon doorloopt, wordt het percentage per punt bijgewerkt (hooguit elke 5 minuten) en vult de balk zich richting het doel van de dag (vol = auto klaar). Boost starten geeft nog maar één melding en na een herstart van Home Assistant blijft de open kaart stil bijwerken.
+
 Sinds v2.18.2 maken updates van de iOS Live Activity geen geluid meer en wekken ze het scherm niet wanneer de telefoon ze als gewone melding ontvangt; alleen de start van de kaart kan een melding geven.
 
 Sinds v2.18.0 gebruikt de iOS Live Activity het doorschijnende systeemmateriaal (Liquid Glass) en krijgen pictogram en voortgangsbalk de kleur van de laadmodus: groen (zonne-overschot/normaal), rood (Boost), paars (Night Smart Charge), oranje (geforceerd laden).

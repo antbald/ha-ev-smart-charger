@@ -7,13 +7,18 @@ from homeassistant.const import STATE_ON
 from homeassistant.util import dt as dt_util
 
 from ..const import (
+    CHARGING_POWER_DRAWING_FLOOR_W,
+    CONF_BATTERY_CAPACITY,
     CONF_EV_CHARGER_CURRENT,
     CONF_EV_CHARGER_STATUS,
+    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_NAME,
     HELPER_CACHED_EV_SOC_SUFFIX,
     HELPER_LIVE_ACTIVITIES_ENABLED_SUFFIX,
     HELPER_TODAY_EV_TARGET_SUFFIX,
     LIVE_ACTIVITY_COLOR_DEFAULT,
+    LIVE_ACTIVITY_ETA_EFFICIENCY,
+    LIVE_ACTIVITY_ETA_MAX_SECONDS,
     LIVE_ACTIVITY_MIN_TRANSITION_SECONDS,
     LIVE_ACTIVITY_MIN_DISPLAY_REFRESH_SECONDS,
     LIVE_ACTIVITY_MIN_UPDATE_SECONDS,
@@ -22,6 +27,7 @@ from ..const import (
     LIVE_ACTIVITY_MODE_COLORS,
     LIVE_ACTIVITY_RESTART_COOLDOWN_SECONDS,
     LIVE_ACTIVITY_SOC_STEP_PERCENT,
+    LIVE_ACTIVITY_STORAGE_SAVE_DELAY_SECONDS,
 )
 from ..localization import translate_runtime
 from ..runtime import EVSCRuntimeData, LiveActivityState
@@ -34,6 +40,9 @@ LIVE_ACTIVITY_TAG = "evsc_ev_charging"
 # iOS `data.push` keys that keep a refresh of the open card quiet when it is
 # delivered as a regular notification instead of a native activity update.
 LIVE_ACTIVITY_QUIET_PUSH = {"sound": "none", "interruption-level": "passive"}
+# What send_ev_charging_live_activity did (None = nothing was pushed).
+LIVE_ACTIVITY_STARTED = "started"
+LIVE_ACTIVITY_UPDATED = "updated"
 
 
 class MobileNotificationService:
@@ -280,17 +289,21 @@ class MobileNotificationService:
             time=dt_util.now().strftime("%H:%M"),
         )
 
-        await self._send_notification(
-            message=message,
-            tag="evsc_boost_charge",
-            priority="high"
-        )
-        await self.send_ev_charging_live_activity(
+        outcome = await self.send_ev_charging_live_activity(
             mode=LIVE_ACTIVITY_MODE_BOOST,
             amperage=amperage,
             ev_soc=start_soc,
             target_soc=target_soc,
             force=True,
+        )
+        if outcome == LIVE_ACTIVITY_STARTED:
+            # v2.19.0: the card that just appeared already alerts and shows
+            # the same data; a second notification only rang the phone twice.
+            return
+        await self._send_notification(
+            message=message,
+            tag="evsc_boost_charge",
+            priority="high"
         )
 
     async def send_boost_charge_completed_notification(
@@ -374,8 +387,11 @@ class MobileNotificationService:
         ev_soc: float | None = None,
         target_soc: int | float | None = None,
         force: bool = False,
-    ) -> None:
+    ) -> str | None:
         """Start or update the iOS Live Activity / Android Live Update.
+
+        Returns LIVE_ACTIVITY_STARTED / LIVE_ACTIVITY_UPDATED, or None when
+        nothing was pushed.
 
         v2.12.0: pushes are driven by discrete state changes only. See the
         Live Activity update policy block in const.py for the rationale — iOS
@@ -388,9 +404,9 @@ class MobileNotificationService:
             # Nothing was dispatched, so the state must not claim an open
             # activity: the monitor would otherwise believe one exists and
             # start emitting clear pushes against it.
-            return
+            return None
         if not self.is_live_activity_enabled():
-            return
+            return None
 
         snapshot = self._build_live_activity_snapshot(
             mode=mode,
@@ -406,16 +422,16 @@ class MobileNotificationService:
             # card is on the lock screen it must keep tracking the session,
             # otherwise it freezes on stale data for up to 8 hours.
             if not self._is_car_owner_home():
-                return
+                return None
             if not self._start_cooldown_elapsed(state):
                 _LOGGER.debug(
                     "Live Activity start suppressed: within restart cooldown"
                 )
-                return
+                return None
         elif not force and not self._should_send_live_activity_update(
             state, snapshot
         ):
-            return
+            return None
 
         color = LIVE_ACTIVITY_MODE_COLORS.get(mode, LIVE_ACTIVITY_COLOR_DEFAULT)
         # No background_color / text_color on purpose: the iOS app then uses a
@@ -425,7 +441,7 @@ class MobileNotificationService:
             "live_update": True,
             "critical_text": snapshot["critical_text"],
             "progress": snapshot["progress"],
-            "progress_max": 100,
+            "progress_max": snapshot["progress_max"],
             "progress_bar_direction": "increasing",
             "notification_icon": "mdi:ev-station",
             "notification_icon_color": color,
@@ -447,6 +463,12 @@ class MobileNotificationService:
             # that alert quiet (no sound, no screen wake); the native path
             # ignores them.
             extra_data["push"] = dict(LIVE_ACTIVITY_QUIET_PUSH)
+        if snapshot["eta_seconds"] is not None:
+            # v2.19.0: a countdown to the EV target that the phone runs by
+            # itself, so the card keeps moving between two pushes.
+            extra_data["chronometer"] = True
+            extra_data["when"] = snapshot["eta_seconds"]
+            extra_data["when_relative"] = True
 
         await self._send_notification(
             title=translate_runtime(self.hass, "live_activity.title"),
@@ -460,6 +482,8 @@ class MobileNotificationService:
         state.signature = snapshot["signature"]
         state.last_pushed_soc = snapshot["soc"]
         state.last_message = snapshot["message"]
+        self._persist_live_activity_state()
+        return LIVE_ACTIVITY_STARTED if is_start else LIVE_ACTIVITY_UPDATED
 
     async def clear_ev_charging_live_activity(self, *, force: bool = False) -> None:
         """End the EV charging Live Activity / Live Update.
@@ -483,6 +507,22 @@ class MobileNotificationService:
         state.last_pushed_soc = None
         state.last_message = None
         state.ended_at = dt_util.utcnow()
+        self._persist_live_activity_state()
+
+    def _persist_live_activity_state(self) -> None:
+        """Schedule a save of the shared state, when storage is available."""
+        store = (
+            self._runtime_data.live_activity_store if self._runtime_data else None
+        )
+        if store is None:
+            return
+        state = self._live_activity_state
+        try:
+            store.async_delay_save(
+                state.as_dict, LIVE_ACTIVITY_STORAGE_SAVE_DELAY_SECONDS
+            )
+        except Exception as err:  # noqa: BLE001 - never break a push for it
+            _LOGGER.debug("Could not save the Live Activity state: %s", err)
 
     def _build_live_activity_snapshot(
         self,
@@ -516,15 +556,27 @@ class MobileNotificationService:
         mode_label = self._format_mode(mode)
         critical_text = f"{progress}%" if progress is not None else mode_label
         target_pct = self._clamp_percent(target_soc)
-        target_label = (
-            translate_runtime(self.hass, "live_activity.target", target=f"{target_pct}%")
-            if target_pct is not None
-            else translate_runtime(self.hass, "live_activity.target_unknown")
-        )
+        # v2.19.0: the bar fills towards today's target, so "full" means "car
+        # ready". iOS hides critical_text on the Lock Screen once a bar is
+        # shown, so the percentage itself is carried by the message.
+        if progress is not None and target_pct:
+            level_label = f"{progress}% → {target_pct}%"
+            bar_value, bar_max = min(progress, target_pct), target_pct
+        elif progress is not None:
+            level_label = f"{progress}%"
+            bar_value, bar_max = progress, 100
+        elif target_pct is not None:
+            level_label = translate_runtime(
+                self.hass, "live_activity.target", target=f"{target_pct}%"
+            )
+            bar_value, bar_max = 0, 100
+        else:
+            level_label = translate_runtime(self.hass, "live_activity.target_unknown")
+            bar_value, bar_max = 0, 100
 
         # Display-only parts: refreshed on the next scheduled push, never a
         # trigger for one (see the policy block in const.py).
-        parts = [mode_label, self._format_speed(amperage, charging_power_w), target_label]
+        parts = [mode_label, level_label, self._format_speed(amperage, charging_power_w)]
         status_label = self._format_status(charger_status)
         if status_label:
             parts.append(status_label)
@@ -540,10 +592,51 @@ class MobileNotificationService:
         return {
             "message": message,
             "critical_text": critical_text,
-            "progress": progress or 0,
+            "progress": bar_value,
+            "progress_max": bar_max,
+            "eta_seconds": self._estimate_seconds_to_target(
+                ev_soc, target_soc, amperage, charging_power_w
+            ),
             "soc": None if progress is None else float(progress),
             "signature": signature,
         }
+
+    def _estimate_seconds_to_target(
+        self,
+        ev_soc: float | None,
+        target_soc: float | None,
+        amperage: float | None,
+        charging_power_w: float | None,
+    ) -> int | None:
+        """Seconds until the EV reaches its target, or None when unknowable.
+
+        Uses the measured charging power, else the amperage setpoint times the
+        effective voltage. None while the car is not drawing, when the target
+        is already met, or when the estimate exceeds a day.
+        """
+        if ev_soc is None or target_soc is None or target_soc <= ev_soc:
+            return None
+        power_w = charging_power_w
+        if power_w is None and amperage:
+            power_model = self._runtime_data.power_model if self._runtime_data else None
+            try:
+                power_w = amperage * float(power_model.effective_voltage)
+            except (AttributeError, TypeError, ValueError):
+                return None
+        if power_w is None or power_w <= CHARGING_POWER_DRAWING_FLOOR_W:
+            return None
+        config = self._runtime_data.config if self._runtime_data else {}
+        try:
+            capacity_kwh = float(
+                config.get(CONF_BATTERY_CAPACITY) or DEFAULT_BATTERY_CAPACITY
+            )
+        except (TypeError, ValueError):
+            capacity_kwh = DEFAULT_BATTERY_CAPACITY
+        energy_wh = (target_soc - ev_soc) / 100.0 * capacity_kwh * 1000.0
+        seconds = energy_wh / (power_w * LIVE_ACTIVITY_ETA_EFFICIENCY) * 3600.0
+        if seconds <= 0 or seconds > LIVE_ACTIVITY_ETA_MAX_SECONDS:
+            return None
+        return int(round(seconds))
 
     def _start_cooldown_elapsed(self, state: LiveActivityState) -> bool:
         """Return True when a new activity may be started."""
